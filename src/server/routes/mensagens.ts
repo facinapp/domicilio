@@ -1,0 +1,111 @@
+/**
+ * Mensagens do dono — avisos e campanhas manuais para os clientes.
+ *
+ * O dono escreve a mensagem (com {nome} para o primeiro nome do cliente)
+ * e agenda para todos os clientes ou para um cliente só. Nada é enviado
+ * sozinho: cada envio vira um item na lista, com o link wa.me pronto, e o
+ * dono marca como enviado depois de tocar no WhatsApp. Cliente que pediu
+ * para não receber WhatsApp fica de fora.
+ */
+import { Hono } from "hono";
+import { get, query, run } from "../db.ts";
+import { tenantId } from "../lib/tenancy.ts";
+import { requireOwner } from "../lib/auth.ts";
+import { renderMensagem, waMeLink } from "../../shared/mensagens.ts";
+
+export const mensagensRoutes = new Hono();
+
+async function guard(c: Parameters<typeof requireOwner>[0]) {
+  return (await requireOwner(c)) !== null;
+}
+
+mensagensRoutes.get("/api/mensagens", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const rows = await query(
+    `SELECT m.*, COUNT(e.id) as envios, SUM(CASE WHEN e.status = 'enviado' THEN 1 ELSE 0 END) as enviados
+     FROM mensagens_agendadas m LEFT JOIN mensagem_envios e ON e.mensagem_id = m.id AND e.tenant_id = m.tenant_id
+     WHERE m.tenant_id = ? GROUP BY m.id ORDER BY m.created_at DESC, m.id DESC`,
+    [tenant],
+  );
+  return c.json({ mensagens: rows });
+});
+
+mensagensRoutes.post("/api/mensagens", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const body = await c.req.json().catch(() => null) as {
+    titulo?: string; mensagem?: string; cliente_id?: number; enviar_apos?: string;
+  } | null;
+  const titulo = String(body?.titulo ?? "").trim();
+  const mensagem = String(body?.mensagem ?? "").trim();
+  if (!titulo) return c.json({ error: "Informe o título." }, 400);
+  if (!mensagem) return c.json({ error: "Escreva a mensagem." }, 400);
+  const enviarApos = String(body?.enviar_apos ?? "");
+  const clienteId = Number(body?.cliente_id ?? 0);
+  const res = await run(
+    "INSERT INTO mensagens_agendadas (tenant_id, titulo, mensagem, tipo, enviar_apos) VALUES (?, ?, ?, 'manual', ?)",
+    [tenant, titulo.slice(0, 120), mensagem.slice(0, 1000), enviarApos],
+  );
+  const mensagemId = Number(res.lastInsertRowid);
+  const clientes = clienteId > 0
+    ? await query<{ id: number }>(
+        "SELECT id FROM clientes WHERE id = ? AND tenant_id = ? AND COALESCE(nao_receber_whatsapp, 0) = 0",
+        [clienteId, tenant],
+      )
+    : await query<{ id: number }>(
+        "SELECT id FROM clientes WHERE tenant_id = ? AND COALESCE(nao_receber_whatsapp, 0) = 0 ORDER BY name",
+        [tenant],
+      );
+  for (const cliente of clientes) {
+    await run(
+      "INSERT INTO mensagem_envios (tenant_id, mensagem_id, cliente_id) VALUES (?, ?, ?)",
+      [tenant, mensagemId, cliente.id],
+    );
+  }
+  return c.json({ ok: true, id: mensagemId, envios: clientes.length }, 201);
+});
+
+mensagensRoutes.get("/api/mensagens/:id", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const mensagem = await get<{ mensagem: string }>(
+    "SELECT * FROM mensagens_agendadas WHERE id = ? AND tenant_id = ?",
+    [Number(c.req.param("id")), tenant],
+  );
+  if (!mensagem) return c.json({ error: "Mensagem não encontrada." }, 404);
+  const envios = await query<{ cliente_name: string; cliente_phone: string }>(
+    `SELECT e.*, cl.name as cliente_name, cl.phone as cliente_phone
+     FROM mensagem_envios e LEFT JOIN clientes cl ON cl.id = e.cliente_id AND cl.tenant_id = e.tenant_id
+     WHERE e.tenant_id = ? AND e.mensagem_id = ? ORDER BY cl.name`,
+    [tenant, Number(c.req.param("id"))],
+  );
+  const lista = envios.map((e) => {
+    const renderizada = renderMensagem(mensagem.mensagem, e.cliente_name ?? "");
+    return { ...e, mensagem: renderizada, whatsapp_link: waMeLink(e.cliente_phone ?? "", renderizada) };
+  });
+  return c.json({ ...mensagem, envios: lista });
+});
+
+mensagensRoutes.post("/api/mensagens/:id/envios/:envioId/enviado", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const envio = await get<{ id: number }>(
+    "SELECT id FROM mensagem_envios WHERE id = ? AND mensagem_id = ? AND tenant_id = ?",
+    [Number(c.req.param("envioId")), Number(c.req.param("id")), tenant],
+  );
+  if (!envio) return c.json({ error: "Envio não encontrado." }, 404);
+  await run(
+    "UPDATE mensagem_envios SET status = 'enviado', enviado_em = datetime('now') WHERE id = ? AND tenant_id = ?",
+    [Number(c.req.param("envioId")), tenant],
+  );
+  return c.json({ ok: true });
+});
+
+mensagensRoutes.delete("/api/mensagens/:id", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  await run("DELETE FROM mensagem_envios WHERE mensagem_id = ? AND tenant_id = ?", [Number(c.req.param("id")), tenant]);
+  await run("DELETE FROM mensagens_agendadas WHERE id = ? AND tenant_id = ?", [Number(c.req.param("id")), tenant]);
+  return c.json({ ok: true });
+});

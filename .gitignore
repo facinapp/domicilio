@@ -1,7 +1,22 @@
-.idea/
-.vs/
-.env
-.terraform
-terraform.tf*
-__pycache__/
-HSA-frontend/public/static
+# Logs
+logs
+*.log
+npm-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Facin
+.wrangler/
+data.db-shm
+data.db-wal
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.sw?

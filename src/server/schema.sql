@@ -1,0 +1,175 @@
+-- Schema do piloto domicílio (facin.app) — Hono + D1.
+--
+-- Domínio: serviços a domicílio (encanador, eletricista, diarista,
+-- montador, pintor, marido de aluguel). O cliente faz um PEDIDO
+-- (solicitação) com serviço, endereço e horário desejado; a empresa
+-- responde com o orçamento; só depois da aprovação o pedido vira visita
+-- na agenda de um prestador.
+--
+-- Todo tenant (empresa) vive no mesmo D1 do produto; TODA tabela carrega
+-- tenant_id e TODA query filtra por ele. Ver lib/tenancy.ts.
+--
+-- Status da solicitação (único fluxo):
+--   solicitado -> orcamento_enviado -> aprovado -> agendado -> em_execucao -> concluido
+--   qualquer status não final -> cancelado
+-- Sem aprovação, nunca vira visita (agendado). Concluir exige forma de
+-- pagamento e trava a comissão do prestador.
+CREATE TABLE IF NOT EXISTS _meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS tenants (
+  tenant_id TEXT PRIMARY KEY,
+  nome TEXT NOT NULL DEFAULT '',
+  whatsapp TEXT NOT NULL DEFAULT '',
+  created_at TEXT DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS tenant_contas (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id TEXT NOT NULL,
+  email TEXT NOT NULL UNIQUE,
+  nome TEXT NOT NULL DEFAULT '',
+  senha_hash TEXT NOT NULL DEFAULT '',
+  google_sub TEXT DEFAULT '',
+  created_at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_tenant_contas_tenant ON tenant_contas(tenant_id);
+CREATE INDEX IF NOT EXISTS idx_tenant_contas_google ON tenant_contas(google_sub);
+CREATE TABLE IF NOT EXISTS owner_auth (
+  tenant_id TEXT PRIMARY KEY,
+  pin_hash TEXT NOT NULL,
+  jwt_secret TEXT NOT NULL,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS configuracoes (
+  tenant_id TEXT PRIMARY KEY,
+  nome TEXT NOT NULL DEFAULT '',
+  whatsapp TEXT NOT NULL DEFAULT '',
+  endereco TEXT NOT NULL DEFAULT '',
+  area_atendimento TEXT NOT NULL DEFAULT '',
+  antecedencia_minima_min INTEGER NOT NULL DEFAULT 60,
+  intervalo_min INTEGER NOT NULL DEFAULT 60,
+  horarios TEXT NOT NULL DEFAULT '{}',
+  lembrete_janelas TEXT NOT NULL DEFAULT '[1440,120]',
+  retorno_dias INTEGER NOT NULL DEFAULT 90,
+  sinal_tipo TEXT NOT NULL DEFAULT 'nenhum',
+  sinal_valor REAL NOT NULL DEFAULT 0,
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_configuracoes_tenant ON configuracoes(tenant_id);
+CREATE TABLE IF NOT EXISTS prestadores (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  name TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL DEFAULT '',
+  color TEXT NOT NULL DEFAULT '#12663D',
+  comissao_percent REAL NOT NULL DEFAULT 0,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_prestadores_tenant ON prestadores(tenant_id);
+CREATE TABLE IF NOT EXISTS folgas_prestador (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  prestador_id INTEGER NOT NULL REFERENCES prestadores(id) ON DELETE CASCADE,
+  dia_semana INTEGER NOT NULL,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_folgas_tenant_prestador ON folgas_prestador(tenant_id, prestador_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_folgas_unica ON folgas_prestador(tenant_id, prestador_id, dia_semana);
+CREATE TABLE IF NOT EXISTS servicos (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  name TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  duration INTEGER NOT NULL DEFAULT 60,
+  price REAL NOT NULL DEFAULT 0,
+  sob_orcamento INTEGER NOT NULL DEFAULT 0,
+  color TEXT NOT NULL DEFAULT '#12663D',
+  category TEXT NOT NULL DEFAULT 'servico',
+  unit TEXT NOT NULL DEFAULT 'visita',
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_servicos_tenant ON servicos(tenant_id);
+CREATE TABLE IF NOT EXISTS clientes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  name TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL DEFAULT '',
+  phone TEXT NOT NULL DEFAULT '',
+  endereco TEXT NOT NULL DEFAULT '',
+  nao_receber_whatsapp INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_clientes_tenant ON clientes(tenant_id);
+CREATE INDEX IF NOT EXISTS idx_clientes_tenant_phone ON clientes(tenant_id, phone);
+CREATE TABLE IF NOT EXISTS solicitacoes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  identifier TEXT NOT NULL DEFAULT '',
+  cliente_id INTEGER NOT NULL DEFAULT 0,
+  servico_id INTEGER NOT NULL DEFAULT 0,
+  prestador_id INTEGER NOT NULL DEFAULT 0,
+  scheduled_date TEXT NOT NULL DEFAULT '',
+  start_time TEXT NOT NULL DEFAULT '',
+  end_time TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'solicitado',
+  origem TEXT NOT NULL DEFAULT 'pedido_publico',
+  observacoes TEXT NOT NULL DEFAULT '',
+  endereco_visita TEXT NOT NULL DEFAULT '',
+  total REAL NOT NULL DEFAULT 0,
+  orcamento_descricao TEXT NOT NULL DEFAULT '',
+  forma_pagamento TEXT DEFAULT '',
+  comissao_valor REAL NOT NULL DEFAULT 0,
+  sinal_valor REAL NOT NULL DEFAULT 0,
+  sinal_status TEXT NOT NULL DEFAULT '',
+  sinal_pix TEXT DEFAULT '',
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_solicitacoes_tenant ON solicitacoes(tenant_id);
+CREATE INDEX IF NOT EXISTS idx_solicitacoes_tenant_date ON solicitacoes(tenant_id, scheduled_date);
+CREATE INDEX IF NOT EXISTS idx_solicitacoes_tenant_status ON solicitacoes(tenant_id, status);
+CREATE INDEX IF NOT EXISTS idx_solicitacoes_agenda ON solicitacoes(tenant_id, prestador_id, scheduled_date);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_solicitacoes_tenant_identifier ON solicitacoes(tenant_id, identifier);
+CREATE TABLE IF NOT EXISTS lembretes_fila (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  solicitacao_id INTEGER NOT NULL REFERENCES solicitacoes(id) ON DELETE CASCADE,
+  tipo TEXT NOT NULL DEFAULT 'lembrete',
+  janela_min INTEGER,
+  mensagem TEXT NOT NULL DEFAULT '',
+  enviar_apos TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pendente',
+  enviado_em TEXT DEFAULT '',
+  created_at TEXT DEFAULT (datetime('now'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_lembretes_fila_unico
+  ON lembretes_fila(tenant_id, solicitacao_id, tipo, janela_min);
+CREATE INDEX IF NOT EXISTS idx_lembretes_fila_tenant ON lembretes_fila(tenant_id, status);
+CREATE INDEX IF NOT EXISTS idx_lembretes_fila_sol ON lembretes_fila(solicitacao_id);
+CREATE TABLE IF NOT EXISTS mensagens_agendadas (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  titulo TEXT NOT NULL DEFAULT '',
+  mensagem TEXT NOT NULL DEFAULT '',
+  tipo TEXT NOT NULL DEFAULT 'manual',
+  enviar_apos TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'agendada',
+  created_at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_mensagens_agendadas_tenant ON mensagens_agendadas(tenant_id);
+CREATE TABLE IF NOT EXISTS mensagem_envios (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  mensagem_id INTEGER NOT NULL REFERENCES mensagens_agendadas(id) ON DELETE CASCADE,
+  cliente_id INTEGER NOT NULL REFERENCES clientes(id) ON DELETE CASCADE,
+  status TEXT NOT NULL DEFAULT 'pendente',
+  enviado_em TEXT DEFAULT '',
+  created_at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_mensagem_envios_tenant ON mensagem_envios(tenant_id, mensagem_id);
