@@ -1,213 +1,161 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createApp } from "./index.ts";
-import { makeTestDb } from "./test-db.ts";
+import { setup, nextWeekday, criarPedido, ateAgendado, post, type Req } from "./test-helpers.ts";
+import { productFromHost, slugifyTenant, isValidTenantSlug, resolveTenantId } from "./lib/tenancy.ts";
+import { TABELAS_TENANT } from "./routes/auth.ts";
 
-function isoOf(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
-function nextWorkday(): string {
-  const d = new Date();
-  do { d.setDate(d.getDate() + 1); } while (d.getDay() === 0);
-  return isoOf(d);
-}
-
-function setup() {
-  const { db } = makeTestDb();
-  const app = createApp();
-  const env = { DB: db as never };
-  const req = async (path: string, init?: RequestInit, headers?: Record<string, string>) => {
-    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(headers ?? {}) } }, env);
-    const body = await res.json().catch(() => ({}));
-    return { res, body: body as Record<string, any> };
-  };
-  return { req };
-}
-
-async function loginAs(req: Awaited<ReturnType<typeof setup>>["req"], email: string, senha: string, nomeEmpresa: string) {
-  const cad = await req("/api/auth/cadastro", {
-    method: "POST",
-    body: JSON.stringify({ email, senha, nome_empresa: nomeEmpresa }),
-  });
+async function cadastrar(req: Req, email: string, senha: string, nomeEmpresa: string) {
+  const cad = await req("/api/auth/cadastro", post({ email, senha, nome_empresa: nomeEmpresa }));
   assert.equal(cad.res.status, 201, JSON.stringify(cad.body));
   return { token: cad.body.token as string, tenant: cad.body.tenant as string };
 }
 
 const auth = (token: string) => ({ authorization: `Bearer ${token}` });
 
-test("fase3: cadastro cria tenant com seed próprio e slug único; login por e-mail e senha", async () => {
+test("PIN: cria uma vez, segunda tentativa 409 com a mensagem da empresa; login e token", async () => {
   const { req } = setup();
-  const { token, tenant } = await loginAs(req, "dona@casacerta.com", "senha123", "Casa Certa Serviços");
-  assert.equal(tenant, "casa-certa-servicos");
-  const servicos = await req(`/api/public/servicos?tenant=${tenant}`, undefined, auth(token));
-  assert.equal(servicos.body.servicos.length, 6);
-  const piloto = await req("/api/public/servicos");
-  assert.equal(piloto.body.servicos.length, 6);
-  const dupe = await req("/api/auth/cadastro", {
-    method: "POST",
-    body: JSON.stringify({ email: "dona@casacerta.com", senha: "outra123", nome_empresa: "Outro" }),
-  });
-  assert.equal(dupe.res.status, 409);
-  const login = await req("/api/auth/login", {
-    method: "POST",
-    body: JSON.stringify({ email: "dona@casacerta.com", senha: "senha123" }),
-  });
+  const st = await req("/api/owner/status");
+  assert.equal(st.body.hasPin, false);
+  const aberto = await req("/api/owner/resumo");
+  assert.equal(aberto.res.status, 200);
+  const curto = await req("/api/owner/setup", post({ pin: "12" }));
+  assert.equal(curto.res.status, 400);
+  const ok = await req("/api/owner/setup", post({ pin: "4321" }));
+  assert.equal(ok.res.status, 200);
+  const dup = await req("/api/owner/setup", post({ pin: "9999" }));
+  assert.equal(dup.res.status, 409);
+  assert.equal(dup.body.error, "PIN já criado para esta empresa.");
+  const fechado = await req("/api/owner/resumo");
+  assert.equal(fechado.res.status, 401);
+  const fechadoSettings = await req("/api/settings");
+  assert.equal(fechadoSettings.res.status, 401);
+  const errado = await req("/api/owner/login", post({ pin: "0000" }));
+  assert.equal(errado.res.status, 401);
+  const login = await req("/api/owner/login", post({ pin: "4321" }));
   assert.equal(login.res.status, 200);
-  assert.equal(login.body.tenant, "casa-certa-servicos");
-  const wrong = await req("/api/auth/login", {
-    method: "POST",
-    body: JSON.stringify({ email: "dona@casacerta.com", senha: "errada" }),
-  });
-  assert.equal(wrong.res.status, 401);
+  const comToken = await req("/api/owner/resumo", undefined, auth(login.body.token));
+  assert.equal(comToken.res.status, 200);
+  assert.equal(comToken.body.shopName, "Domicílio Piloto");
+  const falso = await req("/api/owner/resumo", undefined, auth("a.b.c"));
+  assert.equal(falso.res.status, 401);
+  // O pedido público continua aberto.
+  const publico = await req("/api/public/servicos");
+  assert.equal(publico.res.status, 200);
 });
 
-test("fase3: trocar o slug move o tenant sem perder os dados", async () => {
+test("PIN: login sem PIN criado avisa a empresa", async () => {
   const { req } = setup();
-  const { token, tenant } = await loginAs(req, "dona@casacerta.com", "senha123", "Casa Certa Serviços");
-  const servicosTenant = await req(`/api/public/servicos?tenant=${tenant}`);
-  const servicoId = (servicosTenant.body.servicos.find((a: any) => a.name === "Encanador") as any).id as number;
-  const booked = await req(`/api/public/solicitacoes?tenant=${tenant}`, {
-    method: "POST",
-    body: JSON.stringify({
-      nome: "Cliente", telefone: "(81) 99999-1111", servico_id: servicoId,
-      data: nextWorkday(), hora: "08:00",
-      endereco: "Rua Nova, 10 — Recife",
-    }),
-  }, auth(token));
-  assert.equal(booked.res.status, 201);
-  const slug = await req("/api/auth/slug", {
-    method: "POST",
-    body: JSON.stringify({ slug: "casa-certa" }),
-  }, { ...auth(token), "x-facin-tenant": tenant });
-  assert.equal(slug.res.status, 200);
-  assert.equal(slug.body.tenant, "casa-certa");
-  const meus = await req("/api/public/minhas-solicitacoes?telefone=(81) 99999-1111&tenant=casa-certa");
-  assert.equal(meus.body.solicitacoes.length, 1);
-  assert.equal(meus.body.solicitacoes[0].identifier, "SOL-1");
-  const stale = await req("/api/auth/slug", {
-    method: "POST",
-    body: JSON.stringify({ slug: "default" }),
-  }, { ...auth(token), "x-facin-tenant": "casa-certa" });
-  assert.equal(stale.res.status, 401);
-  const relogin = await req("/api/auth/login", {
-    method: "POST",
-    body: JSON.stringify({ email: "dona@casacerta.com", senha: "senha123" }),
-  });
-  assert.equal(relogin.res.status, 200);
-  assert.equal(relogin.body.tenant, "casa-certa");
-  const bad = await req("/api/auth/slug", {
-    method: "POST",
-    body: JSON.stringify({ slug: "default" }),
-  }, { ...auth(relogin.body.token as string), "x-facin-tenant": "casa-certa" });
-  assert.equal(bad.res.status, 400);
+  const r = await req("/api/owner/login", post({ pin: "1234" }));
+  assert.equal(r.res.status, 401);
+  assert.equal(r.body.error, "Nenhum PIN criado para esta empresa.");
 });
 
-test("fase3: sinal fixo sem Pix configurado fica isento; fila de orçamento é gerada", async () => {
-  const { req } = setup();
-  await req("/api/settings", {
-    method: "PUT",
-    body: JSON.stringify({ sinal_tipo: "fixo", sinal_valor: 30 }),
-  });
-  const date = nextWorkday();
-  const booked = await req("/api/public/solicitacoes", {
-    method: "POST",
-    body: JSON.stringify({
-      nome: "Cliente Sinal", telefone: "(81) 99999-4444", servico_id: 1,
-      data: date, hora: "08:00", endereco: "Rua do Sinal, 1 — Recife",
-    }),
-  });
-  assert.equal(booked.res.status, 201);
-  const id = booked.body.solicitacao.id as number;
-  const orc = await req(`/api/owner/solicitacoes/${id}/orcamento`, {
-    method: "POST", body: JSON.stringify({ descricao: "Visita técnica", valor: 120 }),
-  });
-  assert.equal(orc.res.status, 200);
-  const fila = await req("/api/lembretes");
-  assert.ok(fila.body.fila.some((f: any) => f.tipo === "orcamento"));
-  assert.ok(fila.body.fila[0].whatsapp_link.startsWith("https://wa.me/55"));
-  const aprova = await req(`/api/owner/solicitacoes/${id}/status`, {
-    method: "PATCH", body: JSON.stringify({ status: "aprovado" }),
-  });
-  assert.equal(aprova.res.status, 200);
-  const aprovaBody = aprova.body.solicitacao ?? aprova.body.booking;
-  assert.equal(aprovaBody.sinal_valor, 30);
-  assert.equal(aprovaBody.sinal_status, "isento");
+test("Access: com o Access configurado, /api/owner/* exige o JWT do Access", async () => {
+  const { req } = setup({ CF_ACCESS_TEAM_DOMAIN: "facin.cloudflareaccess.com", CF_ACCESS_AUD: "aud-real" });
+  const r = await req("/api/owner/resumo");
+  assert.equal(r.res.status, 401);
+  const st = await req("/api/owner/status");
+  assert.equal(st.body.accessConfigured, true);
+  const placeholder = setup({ CF_ACCESS_TEAM_DOMAIN: "facin.cloudflareaccess.com", CF_ACCESS_AUD: "PREENCHER_APOS_ACCESS" });
+  const aberto = await placeholder.req("/api/owner/resumo");
+  assert.equal(aberto.res.status, 200);
 });
 
-test("fase3: opt-out de WhatsApp não gera fila; retorno lista quem sumiu", async () => {
+test("multi-tenant: cadastro cria empresa com seed próprio, slug único e login por e-mail", async () => {
   const { req } = setup();
-  const booked = await req("/api/public/solicitacoes", {
-    method: "POST",
-    body: JSON.stringify({
-      nome: "Cliente Sumido", telefone: "(81) 99999-5555", servico_id: 1,
-      data: nextWorkday(), hora: "08:00", endereco: "Rua Longe, 5 — Recife",
-    }),
-  });
-  const clienteId = booked.body.solicitacao.cliente_id as number;
-  const bookingId = booked.body.solicitacao.id as number;
-  await req(`/api/owner/clientes/${clienteId}/opt-out`, {
-    method: "POST", body: JSON.stringify({ nao_receber_whatsapp: true }),
-  });
-  await req(`/api/owner/solicitacoes/${bookingId}/orcamento`, {
-    method: "POST", body: JSON.stringify({ descricao: "Visita técnica", valor: 120 }),
-  });
-  await req(`/api/owner/solicitacoes/${bookingId}/status`, { method: "PATCH", body: JSON.stringify({ status: "aprovado" }) });
-  await req(`/api/owner/solicitacoes/${bookingId}/status`, {
-    method: "PATCH", body: JSON.stringify({ status: "agendado", prestador_id: 1 }),
-  });
-  const gerar = await req("/api/lembretes/gerar", {
-    method: "POST", body: JSON.stringify({ solicitacao_id: bookingId }),
-  });
-  assert.equal(gerar.body.total, 0);
-  await req(`/api/owner/solicitacoes/${bookingId}/status`, { method: "PATCH", body: JSON.stringify({ status: "em_execucao" }) });
-  await req(`/api/owner/solicitacoes/${bookingId}/status`, {
-    method: "PATCH", body: JSON.stringify({ status: "concluido", forma_pagamento: "pix" }),
-  });
-  const retorno = await req("/api/retencao/retorno");
-  assert.equal(retorno.body.lista.length, 0);
-  await req(`/api/owner/clientes/${clienteId}/opt-out`, {
-    method: "POST", body: JSON.stringify({ nao_receber_whatsapp: false }),
-  });
-  const retorno2 = await req("/api/retencao/retorno");
-  assert.equal(retorno2.body.lista.length, 0);
-});
-
-test("fase3: vitrine /p/<slug> é pública e isolada por tenant", async () => {
-  const { req } = setup();
-  const { tenant } = await loginAs(req, "dona@casacerta.com", "senha123", "Casa Certa Serviços");
-  const loja = await req(`/api/public/loja?tenant=${tenant}`);
-  assert.equal(loja.res.status, 200);
-  assert.equal(loja.body.tenant, tenant);
+  const { token, tenant } = await cadastrar(req, "dono@casaemdia.com", "senha123", "Casa em Dia Reparos");
+  assert.equal(tenant, "casa-em-dia-reparos");
   const servicos = await req(`/api/public/servicos?tenant=${tenant}`);
   assert.equal(servicos.body.servicos.length, 6);
-  const authCfg = await req("/api/public/auth-config");
-  assert.equal(authCfg.body.google, true);
-  assert.equal(authCfg.body.pin, true);
+  const prest = await req(`/api/public/prestadores?tenant=${tenant}`);
+  assert.equal(prest.body.prestadores.length, 3);
+  const clientes = await req(`/api/owner/clientes?tenant=${tenant}`, undefined, auth(token));
+  assert.equal(clientes.body.clientes.length, 0);
+  const loja = await req(`/api/public/loja?tenant=${tenant}`);
+  assert.equal(loja.body.nome, "Casa em Dia Reparos");
+  const outro = await cadastrar(req, "outro@casaemdia.com", "senha123", "Casa em Dia Reparos");
+  assert.equal(outro.tenant, "casa-em-dia-reparos-2");
+  const dup = await req("/api/auth/cadastro", post({ email: "dono@casaemdia.com", senha: "outra123", nome_empresa: "X Y" }));
+  assert.equal(dup.res.status, 409);
+  const semNome = await req("/api/auth/cadastro", post({ email: "novo@x.com", senha: "senha123" }));
+  assert.equal(semNome.res.status, 400);
+  assert.equal(semNome.body.error, "Informe o nome da empresa.");
+  const login = await req("/api/auth/login", post({ email: "dono@casaemdia.com", senha: "senha123" }));
+  assert.equal(login.res.status, 200);
+  assert.equal(login.body.tenant, tenant);
+  const errada = await req("/api/auth/login", post({ email: "dono@casaemdia.com", senha: "errada1" }));
+  assert.equal(errada.res.status, 401);
 });
 
-test("fase3: lembretes de visita após agendar; marcar enviado não quebra", async () => {
+test("isolamento: um tenant não vê nem mexe nos pedidos e na agenda do outro", async () => {
   const { req } = setup();
-  const booked = await req("/api/public/solicitacoes", {
-    method: "POST",
-    body: JSON.stringify({
-      nome: "Cliente Lembrete", telefone: "(81) 99999-6666", servico_id: 1,
-      data: nextWorkday(), hora: "09:00", endereco: "Rua Lembrete, 7 — Recife",
-    }),
-  });
-  const id = booked.body.solicitacao.id as number;
-  await req(`/api/owner/solicitacoes/${id}/orcamento`, {
-    method: "POST", body: JSON.stringify({ descricao: "Visita técnica", valor: 120 }),
-  });
-  await req(`/api/owner/solicitacoes/${id}/status`, { method: "PATCH", body: JSON.stringify({ status: "aprovado" }) });
-  await req(`/api/owner/solicitacoes/${id}/status`, {
-    method: "PATCH", body: JSON.stringify({ status: "agendado", prestador_id: 1 }),
-  });
-  const fila = await req("/api/lembretes");
-  const conf = fila.body.fila.find((f: any) => f.tipo === "confirmacao");
-  const lem = fila.body.fila.filter((f: any) => f.tipo === "lembrete");
-  assert.ok(conf);
-  assert.equal(lem.length, 2);
-  const enviado = await req(`/api/lembretes/${conf.id}/enviado`, { method: "POST" });
-  assert.equal(enviado.res.status, 200);
+  const { token, tenant } = await cadastrar(req, "dono@casaemdia.com", "senha123", "Casa em Dia Reparos");
+  const servicoId = (await req(`/api/public/servicos?tenant=${tenant}`)).body.servicos[0].id;
+  const qs = `?tenant=${tenant}`;
+  const sol = await criarPedido(req, { servico_id: servicoId }, qs);
+  const piloto = await req("/api/owner/solicitacoes");
+  assert.equal(piloto.body.solicitacoes.length, 0);
+  const daEmpresa = await req(`/api/owner/solicitacoes${qs}`, undefined, auth(token));
+  assert.equal(daEmpresa.body.solicitacoes.length, 1);
+  const cruzado = await req(`/api/owner/solicitacoes/${sol.id}`);
+  assert.equal(cruzado.res.status, 404);
+  const orcCruzado = await req(`/api/owner/solicitacoes/${sol.id}/orcamento`, post({ descricao: "Teste cruzado", valor: 10 }));
+  assert.equal(orcCruzado.res.status, 404);
+  // Serviço de outro tenant não vale no pedido do piloto.
+  const servicoAlheio = await req("/api/public/solicitacoes", { method: "POST", body: JSON.stringify({
+    servico_id: servicoId, nome: "Maria Teste", telefone: "81999998888",
+    endereco: "Rua das Flores, 123, Boa Viagem", data: nextWeekday(), hora: "09:00",
+  }) });
+  assert.equal(servicoAlheio.res.status, 400);
+  // Mesma hora, mesmo id de prestador "1" no piloto não conflita com o outro tenant.
+  await ateAgendado(req, { hora: "11:00" }, 1);
+  const agendaOutro = await req(`/api/owner/agenda${qs}&data=${nextWeekday()}`, undefined, auth(token));
+  assert.equal(agendaOutro.body.visitas.length, 0);
+});
+
+test("slug: troca o endereço da empresa sem perder pedidos; token antigo e 'default' recusados", async () => {
+  const { req } = setup();
+  const { token, tenant } = await cadastrar(req, "dono@casaemdia.com", "senha123", "Casa em Dia Reparos");
+  const qs = `?tenant=${tenant}`;
+  const servicoId = (await req(`/api/public/servicos${qs}`)).body.servicos[0].id;
+  await criarPedido(req, { servico_id: servicoId }, qs);
+  await req(`/api/owner/setup${qs}`, post({ pin: "2468" }));
+  const pinLogin = await req(`/api/owner/login${qs}`, post({ pin: "2468" }));
+  const pinToken = pinLogin.body.token as string;
+  const def = await req(`/api/auth/slug${qs}`, post({ slug: "default" }), auth(pinToken));
+  assert.equal(def.res.status, 400);
+  const ocupado = await cadastrar(req, "b@b.com", "senha123", "Lar Feliz");
+  const taken = await req(`/api/auth/slug${qs}`, post({ slug: ocupado.tenant }), auth(pinToken));
+  assert.equal(taken.res.status, 409);
+  const troca = await req(`/api/auth/slug${qs}`, post({ slug: "casaemdia" }), auth(pinToken));
+  assert.equal(troca.res.status, 200, JSON.stringify(troca.body));
+  assert.equal(troca.body.tenant, "casaemdia");
+  const pedidos = await req("/api/owner/solicitacoes?tenant=casaemdia", undefined, auth(pinToken));
+  assert.equal(pedidos.res.status, 401);
+  const relogin = await req("/api/owner/login?tenant=casaemdia", post({ pin: "2468" }));
+  assert.equal(relogin.res.status, 200);
+  const novos = await req("/api/owner/solicitacoes?tenant=casaemdia", undefined, auth(relogin.body.token));
+  assert.equal(novos.body.solicitacoes.length, 1);
+  const antigo = await req(`/api/owner/solicitacoes${qs}`, undefined, auth(token));
+  assert.equal(antigo.res.status, 401);
+  const login = await req("/api/auth/login", post({ email: "dono@casaemdia.com", senha: "senha123" }));
+  assert.equal(login.body.tenant, "casaemdia");
+  assert.deepEqual([...TABELAS_TENANT], [
+    "prestadores", "folgas_prestador", "servicos", "clientes", "solicitacoes",
+    "lembretes_fila", "mensagens_agendadas", "mensagem_envios", "configuracoes",
+    "owner_auth", "tenants", "tenant_contas",
+  ]);
+});
+
+test("tenancy: produto pelo host, slug e resolução do tenant", () => {
+  assert.equal(productFromHost("domicilio.facin.app"), "domicilio");
+  assert.equal(productFromHost(undefined), "domicilio");
+  assert.equal(productFromHost("localhost:5173"), "domicilio");
+  assert.equal(slugifyTenant("Casa em Dia Reparos"), "casa-em-dia-reparos");
+  assert.equal(slugifyTenant("Elétrica São João"), "eletrica-sao-joao");
+  assert.equal(isValidTenantSlug("default"), false);
+  assert.equal(isValidTenantSlug("Com Espaço"), false);
+  assert.equal(resolveTenantId({ env: { FACIN_TENANT_ID: "piloto-x" } }), "piloto-x");
+  assert.equal(resolveTenantId({}), "default");
+  assert.equal(resolveTenantId({ req: { header: () => "via-header", query: () => null } }), "via-header");
 });

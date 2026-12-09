@@ -2,7 +2,8 @@
  * Seed do piloto domicílio — dados de exemplo em PT-BR, sem dado real.
  *
  * 3 prestadores, 6 serviços (com unidade de cobrança) e 3 clientes de
- * exemplo. O seed só insere quando a tabela está vazia no D1 inteiro
+ * exemplo. Sem pacotes, assinaturas, produtos ou qualquer módulo do
+ * estúdio. O seed só insere quando a tabela está vazia no D1 inteiro
  * (piloto) ou quando o tenant novo não tem prestadores (seedTenant,
  * cadastro). Sample data must never fail a request; retry on the next one.
  */

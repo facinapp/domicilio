@@ -1,92 +1,203 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createApp } from "./index.ts";
-import { makeTestDb } from "./test-db.ts";
+import { setup, nextWeekday, addDays, criarPedido, ateAgendado, post, patch } from "./test-helpers.ts";
+import { validatePixPayload } from "./lib/pix.ts";
 
-function setup() {
-  const { db } = makeTestDb();
-  const app = createApp();
-  const env = { DB: db as never };
-  const req = async (path: string, init?: RequestInit, headers?: Record<string, string>) => {
-    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(headers ?? {}) } }, env);
-    const body = await res.json().catch(() => ({}));
-    return { res, body: body as Record<string, any> };
+const PIX_ENV = {
+  FACIN_PIX_CHAVE: "chave-de-teste@exemplo.invalid",
+  FACIN_PIX_NOME: "Domicilio Piloto",
+  FACIN_PIX_CIDADE: "Recife",
+};
+
+test("sinal: sem chave Pix o sinal fica isento e a visita pode ser marcada", async () => {
+  const { req } = setup();
+  await req("/api/settings", { method: "PUT", body: JSON.stringify({ sinal_tipo: "percentual", sinal_valor: 30 }) });
+  const sol = await criarPedido(req);
+  await req(`/api/owner/solicitacoes/${sol.id}/orcamento`, post({ descricao: "Troca de resistência", valor: 200 }));
+  const apr = await req(`/api/owner/solicitacoes/${sol.id}/status`, patch({ status: "aprovado" }));
+  assert.equal(apr.body.solicitacao.sinal_status, "isento");
+  assert.equal(apr.body.solicitacao.sinal_pix, "");
+  const ag = await req(`/api/owner/solicitacoes/${sol.id}/agendar`, post({ prestador_id: 1 }));
+  assert.equal(ag.res.status, 200);
+});
+
+test("sinal: com Pix, fica pendente, bloqueia a visita e é confirmado à mão", async () => {
+  const { req } = setup(PIX_ENV);
+  await req("/api/settings", { method: "PUT", body: JSON.stringify({ sinal_tipo: "percentual", sinal_valor: 30 }) });
+  const sol = await criarPedido(req);
+  await req(`/api/owner/solicitacoes/${sol.id}/orcamento`, post({ descricao: "Troca de resistência", valor: 200 }));
+  const apr = await req(`/api/public/solicitacoes/${sol.identifier}/aprovar`, post({ telefone: "81999998888" }));
+  assert.equal(apr.res.status, 200);
+  assert.equal(apr.body.sinal_status, "pendente");
+  assert.equal(apr.body.sinal_valor, 60);
+  assert.ok(validatePixPayload(apr.body.pix_payload));
+  assert.ok(apr.body.pix_payload.includes("540560.00"));
+  const fila = await req("/api/lembretes");
+  assert.ok(fila.body.fila.some((f: any) => f.tipo === "sinal" && f.mensagem.includes("R$ 60,00")));
+  const resumo = await req(`/api/owner/resumo?data=${nextWeekday()}`);
+  assert.equal(resumo.body.pendentes.sinal_pendente, 1);
+  const bloqueado = await req(`/api/owner/solicitacoes/${sol.id}/agendar`, post({ prestador_id: 1 }));
+  assert.equal(bloqueado.res.status, 400);
+  assert.match(bloqueado.body.error, /sinal/);
+  const conf = await req(`/api/owner/solicitacoes/${sol.id}/sinal-confirmado`, { method: "POST" });
+  assert.equal(conf.res.status, 200);
+  assert.equal(conf.body.solicitacao.sinal_status, "confirmado");
+  const dup = await req(`/api/owner/solicitacoes/${sol.id}/sinal-confirmado`, { method: "POST" });
+  assert.equal(dup.res.status, 400);
+  const ag = await req(`/api/owner/solicitacoes/${sol.id}/agendar`, post({ prestador_id: 1 }));
+  assert.equal(ag.res.status, 200);
+  const caixa = await req(`/api/owner/caixa?data=${nextWeekday()}`);
+  assert.equal(caixa.body.sinais, 60);
+});
+
+test("sinal fixo: valor fixo, nunca acima do total", async () => {
+  const { req } = setup(PIX_ENV);
+  await req("/api/settings", { method: "PUT", body: JSON.stringify({ sinal_tipo: "fixo", sinal_valor: 50 }) });
+  const sol = await criarPedido(req);
+  await req(`/api/owner/solicitacoes/${sol.id}/orcamento`, post({ descricao: "Troca de lâmpadas", valor: 40 }));
+  const apr = await req(`/api/owner/solicitacoes/${sol.id}/status`, patch({ status: "aprovado" }));
+  assert.ok(apr.body.solicitacao.sinal_valor <= 40);
+});
+
+test("caixa: por forma de pagamento e comissão por prestador", async () => {
+  const { req } = setup();
+  const data = nextWeekday();
+  const concluir = async (id: number, forma: string) => {
+    await req(`/api/owner/solicitacoes/${id}/status`, patch({ status: "em_execucao" }));
+    const r = await req(`/api/owner/solicitacoes/${id}/status`, patch({ status: "concluido", forma_pagamento: forma }));
+    assert.equal(r.res.status, 200, JSON.stringify(r.body));
   };
-  return { req };
-}
-
-test("fase2: status sem PIN diz que não há PIN; painel aberto", async () => {
-  const { req } = setup();
-  const status = await req("/api/owner/status");
-  assert.equal(status.res.status, 200);
-  assert.equal(status.body.hasPin, false);
-  const resumo = await req("/api/owner/resumo");
-  assert.equal(resumo.res.status, 200);
+  const a = await ateAgendado(req, { data, hora: "08:00" }, 1, 150);
+  const b = await ateAgendado(req, { data, hora: "10:00", telefone: "81911112222" }, 1, 100);
+  const c = await ateAgendado(req, { data, hora: "08:00", telefone: "81922223333", servico_id: 3 }, 2, 180);
+  await concluir(a.id, "pix");
+  await concluir(b.id, "dinheiro");
+  await concluir(c.id, "pix");
+  const caixa = await req(`/api/owner/caixa?data=${data}`);
+  assert.equal(caixa.res.status, 200);
+  assert.equal(caixa.body.total, 430);
+  assert.equal(caixa.body.servicos, 3);
+  assert.deepEqual(caixa.body.por_forma, { pix: 330, dinheiro: 100 });
+  const carlos = caixa.body.comissao_por_prestador.find((p: any) => p.prestador_id === 1);
+  assert.equal(carlos.comissao, 75);
+  assert.equal(carlos.servicos, 2);
+  assert.equal(carlos.faturado, 250);
+  const marlene = caixa.body.comissao_por_prestador.find((p: any) => p.prestador_id === 2);
+  assert.equal(marlene.comissao, 36);
+  assert.equal(caixa.body.comissao_total, 111);
+  assert.equal(caixa.body.liquido, 319);
+  const resumo = await req(`/api/owner/resumo?data=${data}`);
+  assert.equal(resumo.body.receita, 430);
+  assert.equal(resumo.body.visitas.length, 3);
 });
 
-test("fase2: criar PIN, segundo setup dá 409, login errado dá 401", async () => {
+test("settings: lê, salva e valida; área de atendimento e horários", async () => {
   const { req } = setup();
-  const bad = await req("/api/owner/setup", { method: "POST", body: JSON.stringify({ pin: "12" }) });
-  assert.equal(bad.res.status, 400);
-  const created = await req("/api/owner/setup", { method: "POST", body: JSON.stringify({ pin: "1234" }) });
-  assert.equal(created.res.status, 200);
-  const again = await req("/api/owner/setup", { method: "POST", body: JSON.stringify({ pin: "5678" }) });
-  assert.equal(again.res.status, 409);
-  const wrong = await req("/api/owner/login", { method: "POST", body: JSON.stringify({ pin: "9999" }) });
-  assert.equal(wrong.res.status, 401);
-  const ok = await req("/api/owner/login", { method: "POST", body: JSON.stringify({ pin: "1234" }) });
-  assert.equal(ok.res.status, 200);
-  assert.ok(typeof ok.body.token === "string" && ok.body.token.split(".").length === 3);
-  assert.equal(ok.body.tenant, "default");
-});
-
-test("fase2: com PIN criado, rotas do dono sem token são 401; com token, 200", async () => {
-  const { req } = setup();
-  await req("/api/owner/setup", { method: "POST", body: JSON.stringify({ pin: "1234" }) });
-  const semToken = await req("/api/owner/resumo");
-  assert.equal(semToken.res.status, 401);
-  const login = await req("/api/owner/login", { method: "POST", body: JSON.stringify({ pin: "1234" }) });
-  const token = login.body.token as string;
-  const comToken = await req("/api/owner/resumo", undefined, { authorization: `Bearer ${token}` });
-  assert.equal(comToken.res.status, 200);
-  const me = await req("/api/owner/me", undefined, { authorization: `Bearer ${token}` });
-  assert.equal(me.res.status, 200);
-  assert.equal(me.body.tenant, "default");
-  assert.equal(me.body.iss, "pin");
-  const tokenErrado = await req("/api/owner/resumo", undefined, { authorization: "Bearer token.invalido.aqui" });
-  assert.equal(tokenErrado.res.status, 401);
-  const pub = await req("/api/public/servicos");
-  assert.equal(pub.res.status, 200);
-  const status = await req("/api/owner/status");
-  assert.equal(status.body.hasPin, true);
-});
-
-test("fase2: configurações — ler, salvar, validar horários e área", async () => {
-  const { req } = setup();
-  const get = await req("/api/settings");
-  assert.equal(get.res.status, 200);
-  assert.equal(get.body.antecedencia_minima_min, 60);
-  assert.equal(get.body.horarios["0"].aberto, false);
-  assert.equal(get.body.horarios["1"].inicio, "08:00");
-  const bad = await req("/api/settings", {
-    method: "PUT",
-    body: JSON.stringify({ horarios: { "0": { aberto: true, inicio: "18:00", fim: "09:00" } } }),
-  });
-  assert.equal(bad.res.status, 400);
+  const s = await req("/api/settings");
+  assert.equal(s.res.status, 200);
+  assert.equal(s.body.retorno_dias, 90);
+  assert.equal(s.body.intervalo_min, 60);
+  assert.deepEqual(s.body.lembrete_janelas, [1440, 120]);
+  assert.equal(s.body.horarios["0"]?.aberto ?? false, false);
   const ok = await req("/api/settings", {
     method: "PUT",
-    body: JSON.stringify({
-      nome: "Casa Certa Serviços",
-      whatsapp: "(81) 99999-0000",
-      area_atendimento: "Recife e Olinda",
-      retorno_dias: 21,
-    }),
+    body: JSON.stringify({ nome: "Casa em Dia Reparos", area_atendimento: "Recife e Olinda", retorno_dias: 60, intervalo_min: 30 }),
   });
-  assert.equal(ok.res.status, 200);
-  assert.equal(ok.body.settings.nome, "Casa Certa Serviços");
-  assert.equal(ok.body.settings.area_atendimento, "Recife e Olinda");
-  assert.equal(ok.body.settings.retorno_dias, 21);
+  assert.equal(ok.res.status, 200, JSON.stringify(ok.body));
+  const s2 = await req("/api/settings");
+  assert.equal(s2.body.area_atendimento, "Recife e Olinda");
+  assert.equal(s2.body.retorno_dias, 60);
   const loja = await req("/api/public/loja");
-  assert.equal(loja.body.nome, "Casa Certa Serviços");
+  assert.equal(loja.body.nome, "Casa em Dia Reparos");
   assert.equal(loja.body.area_atendimento, "Recife e Olinda");
+  for (const bad of [{ intervalo_min: 5 }, { retorno_dias: 0 }, { sinal_tipo: "outro" }, { sinal_tipo: "percentual", sinal_valor: 150 }, { lembrete_janelas: "x" }]) {
+    const r = await req("/api/settings", { method: "PUT", body: JSON.stringify(bad) });
+    assert.equal(r.res.status, 400, JSON.stringify(bad));
+  }
+});
+
+test("folgas: prestador de folga não pega visita naquele dia da semana", async () => {
+  const { req } = setup();
+  const data = nextWeekday();
+  const [y, m, d] = data.split("-").map(Number);
+  const dia = new Date(y, m - 1, d).getDay();
+  const f = await req("/api/settings/folgas", post({ prestador_id: 1, dia_semana: dia }));
+  assert.equal(f.res.status, 201);
+  const lista = await req("/api/settings/folgas");
+  assert.equal(lista.body.folgas.length, 1);
+  const r = await req("/api/public/solicitacoes", { method: "POST", body: JSON.stringify({
+    servico_id: 1, prestador_id: 1, nome: "Maria Teste", telefone: "81999998888",
+    endereco: "Rua das Flores, 123, Boa Viagem", data, hora: "09:00",
+  }) });
+  assert.equal(r.res.status, 400);
+  assert.match(r.body.error, /não atende/);
+  const disp = await req(`/api/public/disponibilidade?servico_id=1&data=${data}`);
+  assert.ok(disp.body.horarios.every((h: any) => !h.prestadores.some((p: any) => p.id === 1)));
+  const ruim = await req("/api/settings/folgas", post({ prestador_id: 1, dia_semana: 9 }));
+  assert.equal(ruim.res.status, 400);
+});
+
+test("lembretes: visita marcada gera confirmação e um lembrete por janela, sem duplicar", async () => {
+  const { req } = setup();
+  const data = nextWeekday();
+  const sol = await ateAgendado(req, { data, hora: "10:00" }, 1);
+  const fila = await req("/api/lembretes");
+  const doPedido = fila.body.fila.filter((f: any) => f.solicitacao_id === sol.id);
+  assert.equal(doPedido.filter((f: any) => f.tipo === "confirmacao").length, 1);
+  const lembretes = doPedido.filter((f: any) => f.tipo === "lembrete");
+  assert.deepEqual(lembretes.map((l: any) => l.janela_min).sort((a: number, b: number) => a - b), [120, 1440]);
+  assert.ok(lembretes[0].mensagem.includes("Rua das Flores, 123"));
+  assert.ok(!/aula|professor/i.test(lembretes[0].mensagem));
+  const regen = await req("/api/lembretes/gerar", post({ solicitacao_id: sol.id }));
+  assert.equal(regen.res.status, 200);
+  assert.equal(regen.body.total, doPedido.length);
+  const conf = doPedido.find((f: any) => f.tipo === "confirmacao");
+  const enviado = await req(`/api/lembretes/${conf.id}/enviado`, { method: "POST" });
+  assert.equal(enviado.res.status, 200);
+  const fila2 = await req("/api/lembretes");
+  assert.equal(fila2.body.fila.find((f: any) => f.id === conf.id).status, "enviado");
+  const det = await req(`/api/owner/solicitacoes/${sol.id}`);
+  assert.equal(det.body.status, "agendado");
+  const naoExiste = await req("/api/lembretes/9999/enviado", { method: "POST" });
+  assert.equal(naoExiste.res.status, 404);
+});
+
+test("lembretes: cancelar a visita cancela a fila pendente", async () => {
+  const { req } = setup();
+  const sol = await ateAgendado(req, {}, 1);
+  await req(`/api/owner/solicitacoes/${sol.id}/status`, patch({ status: "cancelado" }));
+  const fila = await req("/api/lembretes");
+  assert.equal(fila.body.fila.filter((f: any) => f.solicitacao_id === sol.id && f.status === "pendente").length, 0);
+});
+
+test("opt-out: cliente que não quer WhatsApp não entra na fila nem nas mensagens", async () => {
+  const { req } = setup();
+  const sol = await criarPedido(req);
+  const det = await req(`/api/owner/solicitacoes/${sol.id}`);
+  const optOut = await req(`/api/owner/clientes/${det.body.cliente_id}/opt-out`, post({ nao_receber_whatsapp: true }));
+  assert.equal(optOut.res.status, 200);
+  await req(`/api/owner/solicitacoes/${sol.id}/orcamento`, post({ descricao: "Troca de torneira", valor: 120 }));
+  const fila = await req("/api/lembretes");
+  assert.equal(fila.body.fila.filter((f: any) => f.solicitacao_id === sol.id).length, 0);
+  const msg = await req("/api/mensagens", post({ titulo: "Aviso", mensagem: "Oi, {nome}." }));
+  assert.equal(msg.body.envios, 3);
+  const volta = await req(`/api/owner/clientes/${det.body.cliente_id}/opt-out`, post({ nao_receber_whatsapp: false }));
+  assert.equal(volta.res.status, 200);
+  const naoAchou = await req("/api/owner/clientes/999/opt-out", post({ nao_receber_whatsapp: true }));
+  assert.equal(naoAchou.res.status, 404);
+});
+
+test("cliente voltando: lista quem não chama há mais que retorno_dias", async () => {
+  const { req } = setup();
+  const data = nextWeekday();
+  const sol = await ateAgendado(req, { data }, 1);
+  await req(`/api/owner/solicitacoes/${sol.id}/status`, patch({ status: "em_execucao" }));
+  await req(`/api/owner/solicitacoes/${sol.id}/status`, patch({ status: "concluido", forma_pagamento: "pix" }));
+  const cedo = await req(`/api/retencao/retorno?hoje=${addDays(data, 10)}`);
+  assert.equal(cedo.body.lista.length, 0);
+  const tarde = await req(`/api/retencao/retorno?hoje=${addDays(data, 120)}`);
+  assert.equal(tarde.body.lista.length, 1);
+  assert.equal(tarde.body.lista[0].dias_sem_visita, 120);
+  assert.ok(tarde.body.lista[0].mensagem.includes("faz 4 meses do último serviço"));
+  assert.ok(tarde.body.lista[0].whatsapp_link.startsWith("https://wa.me/5581999998888"));
 });

@@ -78,7 +78,7 @@ export function isValidTimeBR(value: string): boolean {
 }
 
 export function formatBRL(value: number): string {
-  return (value ?? 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+  return (value ?? 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" }).replace(/\u00a0/g, " ");
 }
 
 /** Data ISO "AAAA-MM-DD" válida no calendário? */

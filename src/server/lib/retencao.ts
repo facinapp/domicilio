@@ -24,11 +24,6 @@ export function calcularSinal(tipo: SinalTipo, valorConfig: number, total: numbe
   return 0;
 }
 
-/** Mês AAAA-MM de uma data AAAA-MM-DD. */
-export function mesDe(dataISO: string): string {
-  return (dataISO ?? "").slice(0, 7);
-}
-
 /** Último serviço concluído de cada cliente — base da lista "Cliente voltando". */
 export interface RetornoRow {
   cliente_id: number;

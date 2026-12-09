@@ -35,35 +35,17 @@ test("access: verifyAccessJwt aceita JWT RS256 válido e rejeita o resto", async
   const team = "facin.cloudflareaccess.com";
   const aud = "aud-do-domicilio";
   const now = Math.floor(Date.now() / 1000);
-  const good = await signRs256(
-    { alg: "RS256", kid: "test-key-1" },
-    { email: "dona@domicilio.com", aud, iss: `https://${team}/`, exp: now + 3600 },
-    pair.privateKey,
-  );
+  const sign = (payload: Record<string, unknown>, kid = "test-key-1") =>
+    signRs256({ alg: "RS256", kid }, payload, pair.privateKey);
+  const good = await sign({ email: "dono@empresa.com", aud, iss: `https://${team}/`, exp: now + 3600 });
   const claims = await verifyAccessJwt(good, jwks, team, aud);
   assert.ok(claims);
-  assert.equal(claims?.email, "dona@domicilio.com");
-  // Audiência errada.
-  const wrongAud = await signRs256(
-    { alg: "RS256", kid: "test-key-1" },
-    { email: "dona@domicilio.com", aud: "outra-aud", iss: `https://${team}/`, exp: now + 3600 },
-    pair.privateKey,
-  );
+  assert.equal(claims?.email, "dono@empresa.com");
+  const wrongAud = await sign({ email: "dono@empresa.com", aud: "outra-aud", iss: `https://${team}/`, exp: now + 3600 });
   assert.equal(await verifyAccessJwt(wrongAud, jwks, team, aud), null);
-  // Expirado.
-  const expired = await signRs256(
-    { alg: "RS256", kid: "test-key-1" },
-    { email: "dona@domicilio.com", aud, iss: `https://${team}/`, exp: now - 10 },
-    pair.privateKey,
-  );
+  const expired = await sign({ email: "dono@empresa.com", aud, iss: `https://${team}/`, exp: now - 10 });
   assert.equal(await verifyAccessJwt(expired, jwks, team, aud), null);
-  // kid desconhecido.
-  const unknownKid = await signRs256(
-    { alg: "RS256", kid: "outra-chave" },
-    { email: "dona@domicilio.com", aud, iss: `https://${team}/`, exp: now + 3600 },
-    pair.privateKey,
-  );
+  const unknownKid = await sign({ email: "dono@empresa.com", aud, iss: `https://${team}/`, exp: now + 3600 }, "outra-chave");
   assert.equal(await verifyAccessJwt(unknownKid, jwks, team, aud), null);
-  // Token malformado.
   assert.equal(await verifyAccessJwt("a.b", jwks, team, aud), null);
 });

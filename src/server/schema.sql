@@ -1,10 +1,14 @@
 -- Schema do piloto domicílio (facin.app) — Hono + D1.
 --
--- Domínio: serviços a domicílio (encanador, eletricista, diarista,
--- montador, pintor, marido de aluguel). O cliente faz um PEDIDO
--- (solicitação) com serviço, endereço e horário desejado; a empresa
--- responde com o orçamento; só depois da aprovação o pedido vira visita
--- na agenda de um prestador.
+-- Domínio (só isto): catálogo de serviços, solicitações, orçamentos,
+-- agenda de visitas, prestadores, clientes, caixa do dia e configurações.
+-- O cliente faz um PEDIDO (solicitação) com serviço, endereço e horário;
+-- a empresa responde com o orçamento; só depois da aprovação o pedido
+-- vira visita na agenda de um prestador.
+--
+-- Fora do Domínio (NÃO existem neste produto — módulos do estúdio):
+-- pacotes, pacotes_alunos, assinaturas, assinatura_pagamentos, produtos,
+-- agendamento_produtos, lista de espera, créditos de pacote.
 --
 -- Todo tenant (empresa) vive no mesmo D1 do produto; TODA tabela carrega
 -- tenant_id e TODA query filtra por ele. Ver lib/tenancy.ts.
