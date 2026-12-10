@@ -50,7 +50,7 @@ test("PIN: login sem PIN criado avisa a empresa", async () => {
   assert.equal(r.body.error, "Nenhum PIN criado para esta empresa.");
 });
 
-test("Access: com o Access configurado, /api/owner/* exige o JWT do Access", async () => {
+test("Access: sem credencial, 401; placeholder de AUD segue o piloto", async () => {
   const { req } = setup({ CF_ACCESS_TEAM_DOMAIN: "facin.cloudflareaccess.com", CF_ACCESS_AUD: "aud-real" });
   const r = await req("/api/owner/resumo");
   assert.equal(r.res.status, 401);
@@ -59,6 +59,47 @@ test("Access: com o Access configurado, /api/owner/* exige o JWT do Access", asy
   const placeholder = setup({ CF_ACCESS_TEAM_DOMAIN: "facin.cloudflareaccess.com", CF_ACCESS_AUD: "PREENCHER_APOS_ACCESS" });
   const aberto = await placeholder.req("/api/owner/resumo");
   assert.equal(aberto.res.status, 200);
+});
+
+test("dono: com Access ligado, conta ou PIN entram sem o header do Access", async () => {
+  const { req } = setup({ CF_ACCESS_TEAM_DOMAIN: "facin.cloudflareaccess.com", CF_ACCESS_AUD: "aud-real" });
+  const sem = await req("/api/owner/resumo");
+  assert.equal(sem.res.status, 401);
+
+  const casa = await cadastrar(req, "dona@casaemdia.com", "senha123", "Casa em Dia Reparos");
+  const qs = `?tenant=${casa.tenant}`;
+  const comConta = await req(`/api/owner/resumo${qs}`, undefined, auth(casa.token));
+  assert.equal(comConta.res.status, 200, JSON.stringify(comConta.body));
+  assert.equal(comConta.body.shopName, "Casa em Dia Reparos");
+
+  const outra = await cadastrar(req, "outra@larfeliz.com", "senha123", "Lar Feliz");
+  const cruzado = await req(`/api/owner/resumo${qs}`, undefined, auth(outra.token));
+  assert.ok(cruzado.res.status === 401 || cruzado.res.status === 403, String(cruzado.res.status));
+
+  const setupPin = await req(`/api/owner/setup${qs}`, post({ pin: "1357" }));
+  assert.equal(setupPin.res.status, 200, JSON.stringify(setupPin.body));
+  const pinLogin = await req(`/api/owner/login${qs}`, post({ pin: "1357" }));
+  assert.equal(pinLogin.res.status, 200, JSON.stringify(pinLogin.body));
+  const comPin = await req(`/api/owner/resumo${qs}`, undefined, auth(pinLogin.body.token));
+  assert.equal(comPin.res.status, 200);
+});
+
+test("settings: nome vazio aparece de tenants.nome e grava em configurações", async () => {
+  const { req, sqlite } = setup();
+  sqlite.prepare("INSERT INTO tenants (tenant_id, nome, whatsapp) VALUES ('default', 'Oficina do Zé', '81988887777')").run();
+  const s = await req("/api/settings");
+  assert.equal(s.res.status, 200);
+  assert.equal(s.body.nome, "Oficina do Zé");
+  assert.equal(s.body.whatsapp, "81988887777");
+  const loja = await req("/api/public/loja");
+  assert.equal(loja.body.nome, "Oficina do Zé");
+  assert.equal(loja.body.whatsapp, "81988887777");
+  const put = await req("/api/settings", { method: "PUT", body: JSON.stringify({ nome: "Oficina do Zé" }) });
+  assert.equal(put.res.status, 200, JSON.stringify(put.body));
+  const gravado = sqlite.prepare("SELECT nome FROM configuracoes WHERE tenant_id = 'default'").get() as { nome: string };
+  assert.equal(gravado.nome, "Oficina do Zé");
+  const ficha = sqlite.prepare("SELECT nome FROM tenants WHERE tenant_id = 'default'").get() as { nome: string };
+  assert.equal(ficha.nome, "Oficina do Zé");
 });
 
 test("multi-tenant: cadastro cria empresa com seed próprio, slug único e login por e-mail", async () => {

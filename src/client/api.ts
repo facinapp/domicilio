@@ -27,18 +27,52 @@ export function getTenant(): string | null {
   }
 }
 
+/** O painel da vitrine chega com ?tenant=. Guarda para os próximos pedidos. */
+export function captureTenantFromUrl(): void {
+  try {
+    const q = new URLSearchParams(window.location.search).get("tenant");
+    if (q) localStorage.setItem(TENANT_KEY, q);
+  } catch { /* sem storage */ }
+}
+
+function mensagemStatus(status: number): string {
+  if (status === 401) return "Login necessário.";
+  if (status === 403) return "Sem permissão para esta empresa.";
+  if (status === 404) return "Não encontrado.";
+  if (status >= 500) return "O serviço não respondeu. Tente de novo.";
+  return "Não foi possível concluir. Tente de novo.";
+}
+
+/** Erro de tela sempre em português, mesmo quando a rede fala inglês. */
+export function mensagemErro(err: unknown): string {
+  const msg = err instanceof Error ? err.message : "";
+  if (/failed to fetch|networkerror|load failed|network request failed/i.test(msg)) {
+    return "Sem conexão. Tente de novo.";
+  }
+  if (!msg || /^Erro \d+$/.test(msg)) return "Não foi possível concluir. Tente de novo.";
+  return msg;
+}
+
 export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
   const token = getToken();
+  const tenant = getTenant();
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (token) headers.authorization = `Bearer ${token}`;
-  const res = await fetch(path, {
-    method,
-    headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  if (tenant) headers["x-facin-tenant"] = tenant;
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch (err) {
+    throw new Error(mensagemErro(err));
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error((data as { error?: string }).error || `Erro ${res.status}`);
+    const apiError = (data as { error?: string }).error;
+    throw new Error(apiError || mensagemStatus(res.status));
   }
   return data as T;
 }
@@ -58,6 +92,7 @@ export interface Servico {
 export interface Prestador {
   id: number;
   name: string;
+  email?: string;
   title: string;
   color?: string;
   comissao_percent?: number;
@@ -111,6 +146,57 @@ export interface FilaItem {
   whatsapp_link: string;
   scheduled_date: string;
   start_time: string;
+}
+
+export interface DiaHorario {
+  aberto: boolean;
+  inicio: string;
+  fim: string;
+}
+
+export interface Settings {
+  nome: string;
+  whatsapp: string;
+  endereco: string;
+  area_atendimento: string;
+  antecedencia_minima_min: number;
+  intervalo_min: number;
+  horarios: Record<string, DiaHorario>;
+  lembrete_janelas: number[];
+  retorno_dias: number;
+  sinal_tipo: string;
+  sinal_valor: number;
+  dias_semana?: string[];
+}
+
+export interface LojaPublica {
+  nome: string;
+  whatsapp?: string;
+  endereco?: string;
+  area_atendimento?: string;
+  horarios?: Record<string, DiaHorario>;
+}
+
+export interface AgendaVisita {
+  id: number;
+  cliente_name: string;
+  cliente_phone?: string;
+  servico_name?: string;
+  prestador_name?: string;
+  prestador_id?: number;
+  start_time: string;
+  endereco_visita?: string;
+  status: string;
+}
+
+export interface CaixaDia {
+  total: number;
+  por_forma: Record<string, number>;
+  comissao_por_prestador: Array<{ prestador_id: number; prestador_name: string; comissao: number; servicos: number; faturado: number }>;
+  comissao_total: number;
+  liquido: number;
+  servicos: number;
+  sinais: number;
 }
 
 export function statusPillClass(status: string): string {

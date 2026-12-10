@@ -1,6 +1,6 @@
 import { useEffect, useState } from "preact/hooks";
 import { formatBRL, formatPhoneBR, formatDateBR, parseDateBR, formatTimeBR, formatISODateBR } from "../../shared/format";
-import { api, type Servico } from "../api";
+import { api, type LojaPublica, type Servico } from "../api";
 
 function tenantQuery(): string {
   const t = new URLSearchParams(window.location.search).get("tenant");
@@ -20,9 +20,12 @@ export function Agendar() {
   const [erro, setErro] = useState("");
   const [ok, setOk] = useState<{ identifier: string } | null>(null);
   const [enviando, setEnviando] = useState(false);
+  const [empresa, setEmpresa] = useState("");
 
   useEffect(() => {
-    api<{ servicos: Servico[] }>("GET", `/api/public/servicos${tenantQuery()}`)
+    const q = tenantQuery();
+    api<LojaPublica>("GET", `/api/public/loja${q}`).then((l) => setEmpresa(l.nome)).catch(() => {});
+    api<{ servicos: Servico[] }>("GET", `/api/public/servicos${q}`)
       .then((r) => setServicos(r.servicos))
       .catch((e) => setErro(e.message));
   }, []);
@@ -55,7 +58,8 @@ export function Agendar() {
   if (ok) {
     return (
       <div class="app-shell fade-up" style={{ paddingTop: 40 }}>
-        <p class="caption" style={{ fontWeight: 600, color: "#12663D" }}>facin.app</p>
+        <p class="eyebrow">Domicílio</p>
+        {empresa && <p class="caption" style={{ margin: "4px 0 0" }}>{empresa}</p>}
         <h1 class="title" style={{ margin: "12px 0 8px" }}>Pedido recebido</h1>
         <p class="body muted">
           Seu pedido {ok.identifier} entrou. A empresa responde com o orçamento e confirma a visita.
@@ -67,8 +71,9 @@ export function Agendar() {
 
   return (
     <div class="app-shell" style={{ paddingTop: 24 }}>
-      <p class="caption" style={{ fontWeight: 600, color: "#12663D" }}>facin.app</p>
-      <h1 class="title" style={{ margin: "8px 0 4px" }}>Pedir um serviço</h1>
+      <p class="eyebrow">Domicílio</p>
+      <h1 class="title" style={{ margin: "8px 0 4px" }}>{empresa || "Pedir um serviço"}</h1>
+      {empresa && <p class="caption" style={{ margin: 0 }}>Pedir um serviço</p>}
       <p class="caption">Passo {passo} de 3</p>
 
       {erro && <p class="pill pill-err" style={{ marginTop: 12 }}>{erro}</p>}

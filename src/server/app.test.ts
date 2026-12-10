@@ -158,7 +158,7 @@ test("API: privacidade é HTML público com a frase de abertura", async () => {
   const res = await app.request("/privacidade", {}, env);
   assert.equal(res.status, 200);
   const html = await res.text();
-  assert.ok(html.includes("domicilio.facin.app é a plataforma de pedidos e agenda para serviços a domicílio."));
+  assert.ok(html.includes("domicilio.facin.app recebe pedidos de serviço a domicílio e organiza a agenda das visitas."));
   assert.ok(html.includes("facin.app"));
   assert.ok(!/aula|professor|estúdio/i.test(html));
 });

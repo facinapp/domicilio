@@ -1,9 +1,12 @@
 import { render } from "preact";
+import { captureTenantFromUrl } from "./api";
 import { App } from "./app";
 import { Agendar } from "./public/agendar";
 import { Landing } from "./public/landing";
 import { Vitrine } from "./public/vitrine";
 import "./styles.css";
+
+captureTenantFromUrl();
 
 const path = window.location.pathname;
 if (path.startsWith("/agendar")) {

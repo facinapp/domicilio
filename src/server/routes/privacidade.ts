@@ -43,7 +43,7 @@ export const PRIVACIDADE_HTML = `<!doctype html>
 <main>
   <p class="marca">facin.app</p>
   <h1>Política de Privacidade</h1>
-  <p>domicilio.facin.app é a plataforma de pedidos e agenda para serviços a domicílio.</p>
+  <p>domicilio.facin.app recebe pedidos de serviço a domicílio e organiza a agenda das visitas.</p>
 
   <h2>Dados que coletamos</h2>
   <ul>
