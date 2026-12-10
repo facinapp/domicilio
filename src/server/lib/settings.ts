@@ -79,6 +79,30 @@ export function nomeEmpresa(env: Record<string, unknown> | undefined, settings: 
   return typeof fromEnv === "string" && fromEnv ? fromEnv : NOME_PADRAO;
 }
 
+/** Nome e WhatsApp gravados na ficha da empresa (`tenants`), se houver. */
+export async function fichaEmpresa(tenant: string): Promise<{ nome: string; whatsapp: string }> {
+  const row = await get<{ nome: string; whatsapp: string }>(
+    "SELECT nome, whatsapp FROM tenants WHERE tenant_id = ?",
+    [tenant],
+  ).catch(() => null);
+  return { nome: (row?.nome ?? "").trim(), whatsapp: (row?.whatsapp ?? "").trim() };
+}
+
+/**
+ * Nome que a tela mostra: o campo de configurações, e, se estiver vazio,
+ * o `tenants.nome`. O env e o padrão do piloto só entram depois disso.
+ */
+export async function nomeVisivel(
+  tenant: string,
+  env: Record<string, unknown> | undefined,
+  settings: Settings,
+): Promise<string> {
+  if (settings.nome.trim()) return settings.nome.trim();
+  const ficha = await fichaEmpresa(tenant);
+  if (ficha.nome) return ficha.nome;
+  return nomeEmpresa(env, settings);
+}
+
 /** Janelas válidas: 15 min a 7 dias, no máximo 3, sem repetir, em ordem. */
 export function parseLembreteJanelas(value: unknown): number[] | null {
   if (!Array.isArray(value)) return null;

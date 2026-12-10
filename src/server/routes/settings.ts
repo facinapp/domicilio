@@ -9,7 +9,7 @@ import { tenantId } from "../lib/tenancy.ts";
 import { requireOwner } from "../lib/auth.ts";
 import {
   getSettings, saveSettings, defaultSettings, parseHorarios,
-  parseLembreteJanelas, parseSinalTipo, DIAS_SEMANA,
+  parseLembreteJanelas, parseSinalTipo, DIAS_SEMANA, fichaEmpresa,
 } from "../lib/settings.ts";
 
 export const settingsRoutes = new Hono();
@@ -22,6 +22,11 @@ settingsRoutes.get("/api/settings", async (c) => {
   if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
   const tenant = tenantId(c);
   const settings = await getSettings(tenant);
+  const ficha = await fichaEmpresa(tenant);
+  // O campo mostra o nome da empresa mesmo quando configurações.nome
+  // ainda está vazio. Gravar (PUT) escreve em configurações.nome.
+  if (!settings.nome.trim() && ficha.nome) settings.nome = ficha.nome;
+  if (!settings.whatsapp.trim() && ficha.whatsapp) settings.whatsapp = ficha.whatsapp;
   return c.json({ ...settings, dias_semana: DIAS_SEMANA });
 });
 

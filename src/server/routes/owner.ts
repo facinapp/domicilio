@@ -3,15 +3,15 @@
  * execução, conclusão), agenda de visitas, cadastros e caixa.
  *
  * O PIN (setup/login/status) é público por necessidade; o resto passa
- * pela guarda do index.ts e exige login (Access, PIN ou modo piloto).
- * `requireOwnerStrict` vale para /api/owner/* quando o Access está
- * configurado: só o JWT do Access entra.
+ * pela guarda do index.ts e exige login (Access, conta ou PIN).
+ * Com o Access configurado, o token da conta e a sessão por PIN
+ * continuam válidos. Sem credencial, 401.
  */
 import { Hono } from "hono";
 import { get, query, run } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
 import { requireOwner, requireOwnerStrict, setupOwnerPin, loginOwnerPin, ownerHasPin, accessConfigured } from "../lib/auth.ts";
-import { getSettings, nomeEmpresa } from "../lib/settings.ts";
+import { getSettings, nomeEmpresa, nomeVisivel } from "../lib/settings.ts";
 import { createSolicitacao, agendarSolicitacao } from "../lib/create-solicitacao.ts";
 import {
   getSolicitacao, listSolicitacoes, listSolicitacoesForDate, listSolicitacoesForCliente,
@@ -94,7 +94,8 @@ ownerRoutes.get("/api/owner/resumo", async (c) => {
   const data = c.req.query("data") ?? todayISO();
   const resumo = await resumoDoDia(tenant, data);
   const settings = await getSettings(tenant);
-  return c.json({ ...resumo, shopName: nomeEmpresa(c.env as Record<string, unknown>, settings) });
+  const shopName = await nomeVisivel(tenant, c.env as Record<string, unknown>, settings);
+  return c.json({ ...resumo, shopName });
 });
 
 ownerRoutes.get("/api/owner/caixa", async (c) => {

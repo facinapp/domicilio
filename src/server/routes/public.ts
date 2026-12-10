@@ -8,7 +8,7 @@
 import { Hono } from "hono";
 import { get, query } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
-import { getSettings, horarioDoDia, isFolga, nomeEmpresa } from "../lib/settings.ts";
+import { getSettings, horarioDoDia, isFolga, nomeEmpresa, nomeVisivel, fichaEmpresa } from "../lib/settings.ts";
 import { createSolicitacao, fimDaVisita, getServico } from "../lib/create-solicitacao.ts";
 import {
   aprovarSolicitacao, cancelarSolicitacao, conflitoAgenda, getSolicitacaoByIdentifier, listSolicitacoesForCliente,
@@ -50,10 +50,11 @@ publicRoutes.get("/api/public/loja", async (c) => {
   await ensureSeeded();
   const tenant = tenantId(c);
   const settings = await getSettings(tenant);
+  const ficha = await fichaEmpresa(tenant);
   return c.json({
     tenant,
-    nome: nomeEmpresa(c.env as Record<string, unknown>, settings),
-    whatsapp: settings.whatsapp,
+    nome: await nomeVisivel(tenant, c.env as Record<string, unknown>, settings),
+    whatsapp: settings.whatsapp.trim() || ficha.whatsapp,
     endereco: settings.endereco,
     area_atendimento: settings.area_atendimento,
     horarios: settings.horarios,
