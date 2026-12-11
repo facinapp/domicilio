@@ -22,6 +22,7 @@ import { getSettings } from "./settings.ts";
 import { calcularSinal } from "./retencao.ts";
 import { buildPixPayload, pixConfig } from "./pix.ts";
 import { parseLocalISO, janelaVencida } from "./lembretes.ts";
+import { contarOrcamento, podeNovoOrcamento } from "./plg.ts";
 
 export interface SolicitacaoRow {
   id: number;
@@ -209,12 +210,18 @@ export async function enviarOrcamento(
   const texto = (descricao ?? "").trim();
   if (texto.length < 3) return { ok: false, error: "Descreva o que vai ser feito.", status: 400 };
   if (!Number.isFinite(valor) || valor <= 0) return { ok: false, error: "Informe o valor do orçamento.", status: 400 };
+  const primeiraVez = sol.status === "solicitado";
+  if (primeiraVez) {
+    const porta = await podeNovoOrcamento(tenant);
+    if (!porta.ok) return { ok: false, error: porta.error, status: 403 };
+  }
   const total = Math.round(valor * 100) / 100;
   await run(
     `UPDATE solicitacoes SET status = 'orcamento_enviado', orcamento_descricao = ?, total = ?,
        updated_at = datetime('now') WHERE id = ? AND tenant_id = ?`,
     [texto.slice(0, 1000), total, id, tenant],
   );
+  if (primeiraVez) await contarOrcamento(tenant, id);
   return { ok: true, solicitacao: await getSolicitacao(tenant, id) };
 }
 

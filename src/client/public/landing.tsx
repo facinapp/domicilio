@@ -24,7 +24,14 @@ export function Landing() {
     <div class="app-shell">
       {loading && <div class="skeleton sk-lg" style={{ marginTop: 28 }} />}
       {erro && <p class="pill pill-err" style={{ marginTop: 20 }}>{erro}</p>}
-      {loja && <Negocio loja={loja} servicos={servicos} pedirHref="/agendar" />}
+      {loja && (
+        <Negocio
+          loja={loja}
+          servicos={servicos}
+          pedirHref="/agendar"
+          marcaTexto={loja.marca === false ? "" : (loja.marca_texto || "Pedido feito pelo facin.app")}
+        />
+      )}
       <section style={{ padding: "28px 0 8px" }}>
         <a href="/painel" class="btn-secondary" style={{ textDecoration: "none" }}>Área da empresa</a>
       </section>

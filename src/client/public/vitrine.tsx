@@ -32,7 +32,12 @@ export function Vitrine() {
       {loading && <div class="skeleton sk-lg" style={{ marginTop: 28 }} />}
       {erro && <p class="pill pill-err" style={{ marginTop: 20 }}>{erro}</p>}
       {loja && (
-        <Negocio loja={loja} servicos={servicos} pedirHref={`/agendar?tenant=${encodeURIComponent(slug)}`} />
+        <Negocio
+          loja={loja}
+          servicos={servicos}
+          pedirHref={`/agendar?tenant=${encodeURIComponent(slug)}`}
+          marcaTexto={loja.marca === false ? "" : (loja.marca_texto || "Pedido feito pelo facin.app")}
+        />
       )}
       <footer class="caption" style={{ padding: "28px 0 24px" }}>
         <a href="/privacidade" style={{ color: "#57534C" }}>Privacidade</a>

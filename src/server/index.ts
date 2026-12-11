@@ -10,7 +10,9 @@ import { settingsRoutes } from "./routes/settings.ts";
 import { lembretesRoutes } from "./routes/lembretes.ts";
 import { retencaoRoutes } from "./routes/retencao.ts";
 import { mensagensRoutes } from "./routes/mensagens.ts";
+import { planoRoutes } from "./routes/plano.ts";
 import { registerPrivacidadeRoute } from "./routes/privacidade.ts";
+import { ensurePlgTables } from "./lib/plg.ts";
 
 export type Env = {
   Bindings: {
@@ -58,6 +60,7 @@ export function createApp(): Hono<Env> {
     }
     c.set("tenantId", resolveTenantId(c as never));
     await ensureSeeded();
+    await ensurePlgTables();
     await next();
   });
 
@@ -93,6 +96,7 @@ export function createApp(): Hono<Env> {
   app.route("/", lembretesRoutes);
   app.route("/", retencaoRoutes);
   app.route("/", mensagensRoutes);
+  app.route("/", planoRoutes);
 
   return app;
 }

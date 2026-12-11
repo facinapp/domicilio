@@ -2,6 +2,7 @@ import { useState } from "preact/hooks";
 import { formatBRL, formatISODateBR } from "../../shared/format";
 import { api, type CaixaDia } from "../api";
 import { diaSemana, shiftISO, todayISO } from "../dates";
+import type { Ir } from "../nav";
 import { DayBar, ScreenBody } from "./ui";
 import { useLoad } from "./use-load";
 
@@ -12,7 +13,7 @@ const FORMA: Record<string, string> = {
   "não informado": "Não informado",
 };
 
-export function CaixaView() {
+export function CaixaView(props: { ir: Ir }) {
   const [data, setData] = useState(todayISO());
   const load = useLoad(() => api<CaixaDia>("GET", `/api/owner/caixa?data=${data}`), [data]);
   const c = load.data;
@@ -70,6 +71,9 @@ export function CaixaView() {
           </>
         )}
       </ScreenBody>
+      <button class="btn-secondary" type="button" onClick={() => props.ir({ nome: "caixa-periodo" })}>
+        Fechamento do período
+      </button>
     </section>
   );
 }

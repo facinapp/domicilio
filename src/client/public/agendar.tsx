@@ -21,10 +21,14 @@ export function Agendar() {
   const [ok, setOk] = useState<{ identifier: string } | null>(null);
   const [enviando, setEnviando] = useState(false);
   const [empresa, setEmpresa] = useState("");
+  const [marca, setMarca] = useState("");
 
   useEffect(() => {
     const q = tenantQuery();
-    api<LojaPublica>("GET", `/api/public/loja${q}`).then((l) => setEmpresa(l.nome)).catch(() => {});
+    api<LojaPublica>("GET", `/api/public/loja${q}`).then((l) => {
+      setEmpresa(l.nome);
+      setMarca(l.marca === false ? "" : (l.marca_texto || "Pedido feito pelo facin.app"));
+    }).catch(() => {});
     api<{ servicos: Servico[] }>("GET", `/api/public/servicos${q}`)
       .then((r) => setServicos(r.servicos))
       .catch((e) => setErro(e.message));
@@ -65,6 +69,7 @@ export function Agendar() {
           Seu pedido {ok.identifier} entrou. A empresa responde com o orçamento e confirma a visita.
         </p>
         <a href="/" class="btn-secondary" style={{ marginTop: 24, textDecoration: "none" }}>Voltar</a>
+        {marca && <p class="marca-rodape">{marca}</p>}
       </div>
     );
   }

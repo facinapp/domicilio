@@ -16,6 +16,7 @@ import {
 import { carregarSolicitacaoFila, gerarFilaParaSolicitacao, cancelarFilaPendente } from "../lib/lembretes.ts";
 import { pixConfig } from "../lib/pix.ts";
 import { digitsOnly, isValidPhoneBR, isValidDateBR, minutesToTime, timeToMinutes } from "../../shared/format.ts";
+import { estadoPlano } from "../lib/plg.ts";
 import { ensureSeeded } from "../seed.ts";
 
 export const publicRoutes = new Hono();
@@ -51,10 +52,13 @@ publicRoutes.get("/api/public/loja", async (c) => {
   const tenant = tenantId(c);
   const settings = await getSettings(tenant);
   const ficha = await fichaEmpresa(tenant);
+  const plano = await estadoPlano(tenant);
   return c.json({
     tenant,
     nome: await nomeVisivel(tenant, c.env as Record<string, unknown>, settings),
     whatsapp: settings.whatsapp.trim() || ficha.whatsapp,
+    marca: plano.marca,
+    marca_texto: plano.marca ? plano.marca_texto : "",
     endereco: settings.endereco,
     area_atendimento: settings.area_atendimento,
     horarios: settings.horarios,
