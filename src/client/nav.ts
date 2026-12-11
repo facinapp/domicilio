@@ -12,6 +12,9 @@ export type Tela =
   | { nome: "prestadores" }
   | { nome: "prestador"; id: number | "nova" }
   | { nome: "caixa" }
+  | { nome: "caixa-periodo" }
+  | { nome: "relatorios" }
+  | { nome: "plano" }
   | { nome: "mensagens" }
   | { nome: "voltar" }
   | { nome: "ajustes" }
@@ -27,6 +30,8 @@ export const MODULOS: Array<{ tela: Tela; titulo: string; texto: string }> = [
   { tela: { nome: "servicos" }, titulo: "Serviços", texto: "O que você faz e quanto cobra" },
   { tela: { nome: "prestadores" }, titulo: "Prestadores", texto: "Quem vai até a casa do cliente" },
   { tela: { nome: "caixa" }, titulo: "Caixa", texto: "O que entrou no dia e a comissão" },
+  { tela: { nome: "relatorios" }, titulo: "Relatórios", texto: "Serviço, receita e aprovação do orçamento" },
+  { tela: { nome: "plano" }, titulo: "Plano", texto: "Orçamentos do mês e o que está incluso" },
   { tela: { nome: "mensagens" }, titulo: "Mensagens", texto: "Avisos prontos para o WhatsApp" },
   { tela: { nome: "voltar" }, titulo: "Hora de voltar", texto: "Clientes que estão há tempo sem chamar" },
   { tela: { nome: "ajustes" }, titulo: "Ajustes", texto: "Nome, telefone, endereço e horários" },

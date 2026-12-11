@@ -77,6 +77,32 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
   return data as T;
 }
 
+/** Baixa um arquivo do painel com o mesmo login da API. */
+export async function baixarArquivo(path: string, nome: string): Promise<void> {
+  const token = getToken();
+  const tenant = getTenant();
+  const headers: Record<string, string> = {};
+  if (token) headers.authorization = `Bearer ${token}`;
+  if (tenant) headers["x-facin-tenant"] = tenant;
+  let res: Response;
+  try {
+    res = await fetch(path, { headers });
+  } catch (err) {
+    throw new Error(mensagemErro(err));
+  }
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error((data as { error?: string }).error || mensagemStatus(res.status));
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = nome;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 export interface Servico {
   id: number;
   name: string;
@@ -175,6 +201,31 @@ export interface LojaPublica {
   endereco?: string;
   area_atendimento?: string;
   horarios?: Record<string, DiaHorario>;
+  marca?: boolean;
+  marca_texto?: string;
+}
+
+export interface EstadoPlano {
+  plano: "gratis" | "pago";
+  origem: string;
+  uso: number;
+  teto: number | null;
+  aviso: boolean;
+  carencia: boolean;
+  carencia_ate_label: string;
+  bloqueado: boolean;
+  marca: boolean;
+  usuarios: number;
+  usuarios_limite: number | null;
+  usuarios_extras: number;
+  pago_ate: string;
+  proposta: {
+    plano_mensal_centavos: number;
+    plano_anual_mensal_centavos: number;
+    usuario_extra_centavos: number;
+    mes_avulso_centavos: number;
+    nota: string;
+  };
 }
 
 export interface AgendaVisita {

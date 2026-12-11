@@ -1,6 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { api, getToken, mensagemErro, setToken, type LojaPublica } from "./api";
 import { AgendaView } from "./components/agenda-view";
+import { CaixaPeriodoView } from "./components/caixa-periodo-view";
 import { CaixaView } from "./components/caixa-view";
 import { ClienteForm } from "./components/cliente-form";
 import { ClientesView } from "./components/clientes-view";
@@ -8,6 +9,9 @@ import { HojeView } from "./components/hoje-view";
 import { LoginView } from "./components/login-view";
 import { MenuView } from "./components/menu-view";
 import { MessagesView } from "./components/messages-view";
+import { PlanoFaixa } from "./components/plano-faixa";
+import { PlanoView } from "./components/plano-view";
+import { RelatoriosView } from "./components/relatorios-view";
 import { PrestadorForm } from "./components/prestador-form";
 import { PrestadoresView } from "./components/prestadores-view";
 import { ServicoForm } from "./components/servico-form";
@@ -108,6 +112,8 @@ export function App() {
         )}
       </header>
 
+      <PlanoFaixa ir={setTela} selo={tela.nome} />
+
       {tela.nome === "hoje" && <HojeView ir={setTela} />}
       {tela.nome === "solicitacoes" && <SolicitacoesView ir={setTela} />}
       {tela.nome === "solicitacao" && <SolicitacaoDetalhe id={tela.id} ir={setTela} />}
@@ -119,7 +125,10 @@ export function App() {
       {tela.nome === "servico" && <ServicoForm id={tela.id} ir={setTela} />}
       {tela.nome === "prestadores" && <PrestadoresView ir={setTela} />}
       {tela.nome === "prestador" && <PrestadorForm id={tela.id} ir={setTela} />}
-      {tela.nome === "caixa" && <CaixaView />}
+      {tela.nome === "caixa" && <CaixaView ir={setTela} />}
+      {tela.nome === "caixa-periodo" && <CaixaPeriodoView ir={setTela} />}
+      {tela.nome === "relatorios" && <RelatoriosView ir={setTela} />}
+      {tela.nome === "plano" && <PlanoView />}
       {tela.nome === "mensagens" && <MessagesView />}
       {tela.nome === "voltar" && <VoltarView />}
       {tela.nome === "ajustes" && <SettingsView onSaved={(nome) => { if (nome) setShopName(nome); }} />}

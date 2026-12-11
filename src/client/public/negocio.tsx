@@ -20,7 +20,7 @@ function diasAbertos(horarios?: Record<string, DiaHorario>) {
   }).filter((d): d is { nome: string; inicio: string; fim: string } => d !== null);
 }
 
-export function Negocio(props: { loja: LojaVista; servicos: Servico[]; pedirHref: string }) {
+export function Negocio(props: { loja: LojaVista; servicos: Servico[]; pedirHref: string; marcaTexto?: string }) {
   const { loja, servicos } = props;
   const horas = diasAbertos(loja.horarios);
   const tel = (loja.whatsapp ?? "").replace(/\D/g, "");
@@ -85,6 +85,7 @@ export function Negocio(props: { loja: LojaVista; servicos: Servico[]; pedirHref
           ))}
         </section>
       )}
+      {props.marcaTexto && <p class="marca-rodape">{props.marcaTexto}</p>}
     </>
   );
 }
