@@ -3,12 +3,14 @@ import { formatBRL } from "../../shared/format";
 import { api, mensagemErro, type EstadoPlano } from "../api";
 import { ScreenBody } from "./ui";
 import { useLoad } from "./use-load";
+import { AssinarThelinkpays, useThelinkpays } from "./assinar-thelinkpays";
 
 function reais(centavos: number): string {
   return formatBRL(centavos / 100);
 }
 
 export function PlanoView() {
+  const tlp = useThelinkpays();
   const load = useLoad(() => api<EstadoPlano>("GET", "/api/owner/plano"), []);
   const [erro, setErro] = useState("");
   const [msg, setMsg] = useState("");
@@ -79,6 +81,8 @@ export function PlanoView() {
             {erro && <p class="pill pill-err">{erro}</p>}
             {msg && <p class="pill pill-ok">{msg}</p>}
 
+<AssinarThelinkpays estado={tlp} />
+            {!tlp?.ligado && (<>
             <div class="card stack" style={{ gap: 8 }}>
               <strong>Proposta, ainda sem cobrança</strong>
               <p class="caption" style={{ margin: 0 }}>Nada é debitado daqui.</p>
@@ -108,7 +112,7 @@ export function PlanoView() {
             <button class="btn-secondary" type="button" disabled={busy} onClick={() => acao("usuario_extra", "Mais uma vaga no painel.")}>
               Abrir vaga de pessoa extra
             </button>
-
+            </>)}
             <div class="card stack" style={{ gap: 10 }}>
               <strong>Quem entra no painel</strong>
               <p class="caption" style={{ margin: 0 }}>

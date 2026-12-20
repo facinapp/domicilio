@@ -5,6 +5,9 @@ import { Agendar } from "./public/agendar";
 import { Landing } from "./public/landing";
 import { Vitrine } from "./public/vitrine";
 import "./styles.css";
+import { voltarDoThelinkpays } from "./components/assinar-thelinkpays";
+
+void voltarDoThelinkpays();
 
 captureTenantFromUrl();
 
