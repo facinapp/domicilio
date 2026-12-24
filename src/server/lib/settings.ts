@@ -218,3 +218,12 @@ export async function isFolga(tenant: string, prestadorId: number, dateISO: stri
   const folgas = await folgasDoPrestador(tenant, prestadorId);
   return folgas.includes(weekdayOf(dateISO));
 }
+
+/** Pix configurado na env? Chave, nome e cidade — sem os três, nada de código. */
+export function pixConfig(env: Record<string, unknown> | undefined): { chave: string; nome: string; cidade: string } | null {
+  const chave = typeof env?.FACIN_PIX_CHAVE === "string" ? env.FACIN_PIX_CHAVE.trim() : "";
+  const nome = typeof env?.FACIN_PIX_NOME === "string" ? env.FACIN_PIX_NOME.trim() : "";
+  const cidade = typeof env?.FACIN_PIX_CIDADE === "string" ? env.FACIN_PIX_CIDADE.trim() : "";
+  if (!chave || !nome || !cidade) return null;
+  return { chave, nome, cidade };
+}

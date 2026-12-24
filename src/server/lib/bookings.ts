@@ -18,9 +18,9 @@
  */
 import { get, query, run } from "../db.ts";
 import { formatBRL } from "../../shared/format.ts";
-import { getSettings } from "./settings.ts";
+import { getSettings, pixConfig } from "./settings.ts";
 import { calcularSinal } from "./retencao.ts";
-import { buildPixPayload, pixConfig } from "./pix.ts";
+import { buildPixPayload } from "../core/pix.ts";
 import { parseLocalISO, janelaVencida } from "./lembretes.ts";
 import { contarOrcamento, podeNovoOrcamento } from "./plg.ts";
 

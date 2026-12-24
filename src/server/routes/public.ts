@@ -14,7 +14,7 @@ import {
   aprovarSolicitacao, cancelarSolicitacao, conflitoAgenda, getSolicitacaoByIdentifier, listSolicitacoesForCliente,
 } from "../lib/bookings.ts";
 import { carregarSolicitacaoFila, gerarFilaParaSolicitacao, cancelarFilaPendente } from "../lib/lembretes.ts";
-import { pixConfig } from "../lib/pix.ts";
+import { pixConfig } from "../lib/settings.ts";
 import { digitsOnly, isValidPhoneBR, isValidDateBR, minutesToTime, timeToMinutes } from "../../shared/format.ts";
 import { estadoPlano } from "../lib/plg.ts";
 import { ensureSeeded } from "../seed.ts";

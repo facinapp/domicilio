@@ -5,7 +5,7 @@
 import { Hono } from "hono";
 import { get, query, run } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
-import { hashPin } from "../lib/owner-crypto.ts";
+import { hashPin } from "../core/cripto.ts";
 import {
   aplicarAcaoPlano, estadoPlano, exigePago, podeNovoUsuario, type AcaoPlano,
 } from "../lib/plg.ts";

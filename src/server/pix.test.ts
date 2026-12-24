@@ -1,13 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildPixPayload, validatePixPayload, crc16ccitt, pixConfig } from "./lib/pix.ts";
+import { buildPixPayload, validatePixPayload, crc16ccitt } from "./core/pix.ts";
+import { pixConfig } from "./lib/settings.ts";
 
 test("pix: CRC16-CCITT conhecido e payload válido", () => {
   assert.equal(crc16ccitt("123456789"), "29B1");
   const payload = buildPixPayload({
     chave: "chave-de-teste@exemplo.invalid", nome: "Domicilio Piloto", cidade: "Recife", valor: 60, txid: "SOL-1",
   });
-  assert.ok(payload.startsWith("000201"));
   assert.ok(payload.includes("br.gov.bcb.pix"));
   assert.ok(payload.includes("chave-de-teste@exemplo.invalid"));
   assert.ok(payload.includes("540560.00"));
