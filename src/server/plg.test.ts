@@ -128,21 +128,26 @@ test("tenant A não enxerga nem afeta o uso do tenant B", async () => {
   assert.equal((await req(`/api/owner/plano${qb}`, undefined, auth(b.body.token))).body.uso, 1);
 });
 
-test("marca aparece no grátis e some no pago", async () => {
-  const { req } = setup();
+test("marca aparece no grátis e some no pago (pago só pelo suporte, nunca pelo dono)", async () => {
+  const { req } = setup({ FACIN_SUPORTE_TOKEN: "suporte-teste" });
+  const SUPORTE = { "x-facin-suporte": "suporte-teste" };
   const livre = await req("/api/public/loja");
   assert.equal(livre.body.marca, true);
   assert.equal(livre.body.marca_texto, "Pedido feito pelo facin.app");
-  const pago = await req("/api/owner/plano", post({ acao: "pago" }));
+  const peloDono = await req("/api/owner/plano", post({ acao: "pago" }));
+  assert.equal(peloDono.res.status, 403);
+  const semSegredo = await req("/api/suporte/plano", post({ acao: "pago" }));
+  assert.equal(semSegredo.res.status, 401);
+  const pago = await req("/api/suporte/plano", post({ acao: "pago" }), SUPORTE);
   assert.equal(pago.res.status, 200);
   const sem = await req("/api/public/loja");
   assert.equal(sem.body.marca, false);
   assert.equal(sem.body.marca_texto, "");
-  const relLivre = await req("/api/owner/plano", post({ acao: "gratis" }));
+  const relLivre = await req("/api/suporte/plano", post({ acao: "gratis" }), SUPORTE);
   assert.equal(relLivre.body.plano, "gratis");
   const trava = await req("/api/owner/relatorios?de=2026-01-01&ate=2026-12-31");
   assert.equal(trava.res.status, 403);
-  await req("/api/owner/plano", post({ acao: "pago" }));
+  await req("/api/suporte/plano", post({ acao: "pago" }), SUPORTE);
   const rel = await req("/api/owner/relatorios?de=2026-01-01&ate=2026-12-31");
   assert.equal(rel.res.status, 200, JSON.stringify(rel.body));
   const caixa = await req("/api/owner/caixa/periodo?de=2026-01-01&ate=2026-12-31");

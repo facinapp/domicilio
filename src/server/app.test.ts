@@ -34,21 +34,27 @@ test("API: seed do piloto carrega 3 prestadores e 6 serviços com os preços cer
   assert.equal(loja.body.pix.configurado, false);
 });
 
-test("API: pedido público cria SOL-1 solicitado com endereço e sem ocupar a agenda", async () => {
+test("API: pedido público cria SOL-1-XXXXXXX solicitado com endereço e sem ocupar a agenda", async () => {
   const { req } = setup();
   const { res, body } = await req("/api/public/solicitacoes", { method: "POST", body: PEDIDO() });
   assert.equal(res.status, 201, JSON.stringify(body));
-  assert.equal(body.identifier, "SOL-1");
+  assert.match(body.identifier, /^SOL-1-[A-HJKMNP-Z2-9]{7}$/);
   assert.equal(body.status, "solicitado");
   assert.equal(body.total, 120);
-  assert.equal(body.solicitacao.endereco_visita, "Rua das Flores, 123, Boa Viagem, Recife");
+  // A resposta pública nunca traz endereço, observações ou dados do cliente;
+  // o endereço da visita fica com o dono.
+  assert.equal(body.solicitacao.endereco_visita, undefined);
+  assert.equal(body.solicitacao.observacoes, undefined);
+  assert.equal(body.solicitacao.cliente_name, undefined);
+  const detalhe = await req(`/api/owner/solicitacoes/${body.solicitacao.id}`);
+  assert.equal(detalhe.body.endereco_visita, "Rua das Flores, 123, Boa Viagem, Recife");
   assert.equal(body.solicitacao.start_time, "09:00");
   assert.equal(body.solicitacao.end_time, "10:00");
   assert.equal(body.solicitacao.prestador_id, 0);
   const agenda = await req(`/api/owner/agenda?data=${nextWeekday()}`);
   assert.equal(agenda.body.visitas.length, 0);
   const segundo = await req("/api/public/solicitacoes", { method: "POST", body: PEDIDO({ telefone: "(81) 98888-7777" }) });
-  assert.equal(segundo.body.identifier, "SOL-2");
+  assert.match(segundo.body.identifier, /^SOL-2-[A-HJKMNP-Z2-9]{7}$/);
 });
 
 test("API: pedido valida telefone com DDD, endereço completo, serviço, data e hora", async () => {
@@ -84,16 +90,26 @@ test("API: pedido com prestador escolhido e serviço sob orçamento", async () =
   assert.equal(naoExiste.res.status, 400);
 });
 
-test("API: cliente é reaproveitado pelo telefone e endereço atualizado", async () => {
+test("API: cliente é reaproveitado pelo telefone; pedido público não troca nome nem endereço da ficha", async () => {
   const { req } = setup();
-  await criarPedido(req, { telefone: "81999112233", nome: "Ana Souza", endereco: "Av. Nova, 500, Casa Forte" });
+  const antes = (await req("/api/owner/clientes")).body.clientes.find((c: any) => c.phone === "81999112233");
+  const sol = await criarPedido(req, { telefone: "81999112233", nome: "Outra Pessoa", endereco: "Av. Nova, 500, Casa Forte" });
   const clientes = await req("/api/owner/clientes");
   const anas = clientes.body.clientes.filter((c: any) => c.phone === "81999112233");
   assert.equal(anas.length, 1);
-  assert.equal(anas[0].endereco, "Av. Nova, 500, Casa Forte");
-  const minhas = await req("/api/public/minhas-solicitacoes?telefone=(81)%2099911-2233");
+  assert.equal(anas[0].name, antes.name);
+  assert.equal(anas[0].endereco, antes.endereco);
+  // O endereço informado fica na solicitação, para o dono conferir.
+  const detalhe = await req(`/api/owner/solicitacoes/${sol.id}`);
+  assert.equal(detalhe.body.endereco_visita, "Av. Nova, 500, Casa Forte");
+  // Só o telefone não lista nada; código e telefone juntos, sim.
+  const soTelefone = await req("/api/public/minhas-solicitacoes?telefone=(81)%2099911-2233");
+  assert.equal(soTelefone.res.status, 400);
+  assert.equal(soTelefone.body.solicitacoes, undefined);
+  const minhas = await req(`/api/public/minhas-solicitacoes?telefone=(81)%2099911-2233&codigo=${sol.identifier}`);
   assert.equal(minhas.body.solicitacoes.length, 1);
   assert.equal(minhas.body.solicitacoes[0].status, "solicitado");
+  assert.equal(minhas.body.solicitacoes[0].endereco_visita, undefined);
 });
 
 test("API: disponibilidade lista horários e prestadores livres; domingo fechado", async () => {

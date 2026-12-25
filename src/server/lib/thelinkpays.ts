@@ -15,7 +15,7 @@
  * pedido, antes das rotas.
  */
 import { get, run } from "../db.ts";
-import { createThelinkpays, type Thelinkpays, type ThelinkpaysPlan } from "./thelinkpays-sdk.ts";
+import { createThelinkpays, type Thelinkpays, type ThelinkpaysPlan } from "../core/thelinkpays-sdk.ts";
 
 const TABELA = "tenant_plano";
 
@@ -107,4 +107,33 @@ export async function sincronizarPlano(tenant: string, atualizar = false): Promi
 export async function linkDeUpgrade(tenant: string, returnUrl: string): Promise<string | null> {
   if (!cliente) return null;
   return cliente.upgradeUrl(tenant, returnUrl);
+}
+
+/**
+ * Confere o plano no thelinkpays agora (sem a resposta guardada) e grava a
+ * linha local. "desligado": sem thelinkpays no Worker; "indisponivel": ligado
+ * mas não respondeu (quem chama decide se recusa).
+ */
+export async function confirmarPlanoNoThelinkpays(tenant: string): Promise<"desligado" | "indisponivel" | "pago" | "gratis"> {
+  if (!cliente) return "desligado";
+  cliente.refresh(tenant);
+  const remoto = await planoThelinkpays(tenant);
+  if (!remoto) return "indisponivel";
+  await sincronizarPlano(tenant);
+  return remoto.plan === "paid" ? "pago" : "gratis";
+}
+
+/**
+ * O plano pago que veio do thelinkpays é conferido lá a cada pedido do dono
+ * (a resposta fica guardada 1 min no SDK): quem cancela a assinatura volta
+ * ao grátis sem precisar abrir a tela Plano. Sem thelinkpays, ou com o pago
+ * do suporte, nada muda.
+ */
+export async function conferirPlanoPago(tenant: string): Promise<void> {
+  if (!cliente) return;
+  const row = await get<{ plano: string; origem: string }>(
+    `SELECT plano, origem FROM ${TABELA} WHERE tenant_id = ?`, [tenant],
+  ).catch(() => null);
+  if (row?.plano !== "pago" || row.origem !== "thelinkpays") return;
+  await sincronizarPlano(tenant);
 }

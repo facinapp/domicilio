@@ -3,6 +3,7 @@ import { formatPhoneBR, formatTimeBR } from "../../shared/format";
 import { api, mensagemErro, type DiaHorario, type Settings } from "../api";
 import { ScreenBody } from "./ui";
 import { useLoad } from "./use-load";
+import { AcessoView } from "./acesso-view";
 
 const DIAS = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
 
@@ -61,6 +62,9 @@ export function SettingsView(props: { onSaved: (nome: string) => void }) {
         intervalo_min: s.intervalo_min,
         horarios: s.horarios,
         lembrete_janelas: s.lembrete_janelas,
+        pix_chave: s.pix_chave ?? "",
+        pix_nome: s.pix_nome ?? "",
+        pix_cidade: s.pix_cidade ?? "",
       });
       setMsg("Ajustes salvos.");
       props.onSaved(s.nome.trim());
@@ -152,9 +156,29 @@ export function SettingsView(props: { onSaved: (nome: string) => void }) {
                   onInput={(e) => setS({ ...s, sinal_valor: Number((e.target as HTMLInputElement).value) })} />
               </div>
             )}
+            <div>
+              <strong>Pix da empresa</strong>
+              <p class="caption" style={{ margin: "4px 0 0" }}>O sinal cai nesta chave. Sem chave, o pedido não mostra Pix.</p>
+            </div>
+            <div>
+              <label class="label" for="pix-chave">Chave Pix (CPF/CNPJ só números, celular com +55, e-mail ou chave aleatória)</label>
+              <input id="pix-chave" class="field" autoComplete="off" maxLength={77} value={s.pix_chave ?? ""}
+                onInput={(e) => setS({ ...s, pix_chave: (e.target as HTMLInputElement).value })} />
+            </div>
+            <div>
+              <label class="label" for="pix-nome">Nome de quem recebe</label>
+              <input id="pix-nome" class="field" maxLength={25} value={s.pix_nome ?? ""}
+                onInput={(e) => setS({ ...s, pix_nome: (e.target as HTMLInputElement).value })} />
+            </div>
+            <div>
+              <label class="label" for="pix-cidade">Cidade</label>
+              <input id="pix-cidade" class="field" maxLength={15} value={s.pix_cidade ?? ""}
+                onInput={(e) => setS({ ...s, pix_cidade: (e.target as HTMLInputElement).value })} />
+            </div>
             <button class="btn-primary" type="button" disabled={busy || s.nome.trim().length < 2} onClick={() => void salvar()}>
               {busy ? "Salvando…" : "Salvar ajustes"}
             </button>
+            <AcessoView />
           </div>
         )}
       </ScreenBody>

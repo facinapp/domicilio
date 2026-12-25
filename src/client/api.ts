@@ -192,6 +192,9 @@ export interface Settings {
   retorno_dias: number;
   sinal_tipo: string;
   sinal_valor: number;
+  pix_chave: string;
+  pix_nome: string;
+  pix_cidade: string;
   dias_semana?: string[];
 }
 

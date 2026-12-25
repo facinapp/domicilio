@@ -18,9 +18,9 @@
  */
 import { get, query, run } from "../db.ts";
 import { formatBRL } from "../../shared/format.ts";
-import { getSettings } from "./settings.ts";
+import { getSettings, pixDaLoja, nomeVisivel } from "./settings.ts";
 import { calcularSinal } from "./retencao.ts";
-import { buildPixPayload, pixConfig } from "./pix.ts";
+import { buildPixPayload } from "../core/pix.ts";
 import { parseLocalISO, janelaVencida } from "./lembretes.ts";
 import { contarOrcamento, podeNovoOrcamento } from "./plg.ts";
 
@@ -241,7 +241,7 @@ export async function aprovarSolicitacao(
   }
   const settings = await getSettings(tenant);
   const sinalValor = calcularSinal(settings.sinal_tipo, settings.sinal_valor, sol.total);
-  const pix = pixConfig(env);
+  const pix = pixDaLoja(settings, tenant, env, await nomeVisivel(tenant, env, settings));
   let sinalPix = "";
   if (sinalValor > 0 && pix) {
     sinalPix = buildPixPayload({ ...pix, valor: sinalValor, txid: sol.identifier });

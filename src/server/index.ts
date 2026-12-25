@@ -13,7 +13,7 @@ import { mensagensRoutes } from "./routes/mensagens.ts";
 import { planoRoutes } from "./routes/plano.ts";
 import { registerPrivacidadeRoute } from "./routes/privacidade.ts";
 import { ensurePlgTables } from "./lib/plg.ts";
-import { configurarThelinkpays } from "./lib/thelinkpays.ts";
+import { configurarThelinkpays, conferirPlanoPago } from "./lib/thelinkpays.ts";
 import { thelinkpaysRoutes } from "./routes/thelinkpays.ts";
 
 export type Env = {
@@ -25,10 +25,12 @@ export type Env = {
     FACIN_PIX_NOME?: string;
     FACIN_PIX_CIDADE?: string;
     FACIN_WHATSAPP?: string;
-    FACIN_OWNER_PIN?: string;
-    FACIN_JWT_SECRET?: string;
-    CF_ACCESS_TEAM_DOMAIN?: string;
-    CF_ACCESS_AUD?: string;
+    /** Client ID do Google (login com Google). Sem ele, as rotas do Google respondem 503. */
+    GOOGLE_CLIENT_ID?: string;
+    /** Segredo do suporte para ativar o plano manualmente (/api/suporte/plano). */
+    FACIN_SUPORTE_TOKEN?: string;
+    THELINKPAYS_URL?: string;
+    THELINKPAYS_SECRET?: string;
   };
   Variables: {
     tenantId: string;
@@ -40,12 +42,10 @@ const ABERTO = [
   "/api/auth/login",
   "/api/auth/cadastro",
   "/api/auth/google",
-  "/api/auth/google/cadastro",
-  "/api/auth/access/token",
-  "/api/auth/access/cadastro",
   "/api/owner/login",
   "/api/owner/setup",
   "/api/owner/status",
+  "/api/suporte/plano",
 ];
 
 export function createApp(): Hono<Env> {
@@ -67,26 +67,24 @@ export function createApp(): Hono<Env> {
     await next();
   });
 
-  // Guarda do dono: TUDO em /api/* exige login do dono, EXCETO as rotas
-  // públicas do pedido, o status e as entradas de login/cadastro.
-  // /api/owner/* aceita JWT do Access OU token da conta/PIN do tenant.
-  // Com o Access configurado, sem credencial válida é 401 (nunca aberto).
-  // Sem Access, vale o piloto até existir PIN. A landing, a /agendar,
-  // a /p/<slug> e a /privacidade NUNCA passam por aqui.
+  // Guarda do dono: TUDO em /api/* exige o token do dono do tenant do
+  // pedido, EXCETO as rotas públicas do pedido, o status e as entradas de
+  // login/cadastro (e o suporte, que tem segredo próprio). Não há modo
+  // aberto: sem token válido, 401, mesmo sem PIN criado. A landing, a
+  // /agendar, a /p/<slug> e a /privacidade NUNCA passam por aqui.
   app.use("/api/*", async (c, next) => {
     const path: string = c.req.path || "";
     if (path.startsWith("/api/public/") || ABERTO.includes(path)) {
       await next();
       return;
     }
-    if (path.startsWith("/api/owner/")) {
-      const owner = await requireOwnerStrict(c as never);
-      if (!owner) return c.json({ error: "Login necessário." }, 401);
-      await next();
-      return;
-    }
-    const owner = await requireOwner(c as never);
+    const owner = path.startsWith("/api/owner/")
+      ? await requireOwnerStrict(c as never)
+      : await requireOwner(c as never);
     if (!owner) return c.json({ error: "Login necessário." }, 401);
+    // Pago pelo thelinkpays e cancelado lá: volta ao grátis no próximo
+    // pedido do dono, sem depender de ele abrir a tela Plano.
+    await conferirPlanoPago(owner.tenant);
     await next();
   });
 

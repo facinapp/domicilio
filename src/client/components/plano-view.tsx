@@ -1,6 +1,6 @@
 import { useState } from "preact/hooks";
 import { formatBRL } from "../../shared/format";
-import { api, mensagemErro, type EstadoPlano } from "../api";
+import { api, getTenant, mensagemErro, setToken, type EstadoPlano } from "../api";
 import { ScreenBody } from "./ui";
 import { useLoad } from "./use-load";
 import { AssinarThelinkpays, useThelinkpays } from "./assinar-thelinkpays";
@@ -18,15 +18,22 @@ export function PlanoView() {
   const [email, setEmail] = useState("");
   const [senha, setSenha] = useState("");
   const [nome, setNome] = useState("");
+  const [senhaDono, setSenhaDono] = useState("");
+  const equipe = useLoad(
+    () => api<{ usuarios: Array<{ id: number; email: string; nome: string; dono: boolean }> }>("GET", "/api/owner/usuarios"), [],
+  );
   const e = load.data;
 
-  async function acao(acaoNome: string, ok: string) {
+  async function tirar(id: number) {
     setErro("");
     setMsg("");
     setBusy(true);
     try {
-      await api("POST", "/api/owner/plano", { acao: acaoNome });
-      setMsg(ok);
+      const res = await api<{ token?: string }>("DELETE", `/api/owner/usuarios/${id}`, { senha_dono: senhaDono });
+      if (res.token) setToken(res.token, getTenant() ?? undefined);
+      setSenhaDono("");
+      setMsg("Pessoa tirada do painel. Os outros aparelhos precisam entrar de novo.");
+      await equipe.reload();
       await load.reload();
     } catch (err) {
       setErro(mensagemErro(err));
@@ -40,11 +47,13 @@ export function PlanoView() {
     setMsg("");
     setBusy(true);
     try {
-      await api("POST", "/api/owner/usuarios", { email, senha, nome });
+      await api("POST", "/api/owner/usuarios", { email, senha, nome, senha_dono: senhaDono });
       setEmail("");
       setSenha("");
       setNome("");
+      setSenhaDono("");
       setMsg("Pessoa registrada no painel.");
+      await equipe.reload();
       await load.reload();
     } catch (err) {
       setErro(mensagemErro(err));
@@ -93,25 +102,8 @@ export function PlanoView() {
             </div>
 
             <p class="caption" style={{ margin: 0 }}>
-              Registro manual, para a empresa ou para o suporte. Não passa cartão e não gera Pix.
+              O plano pago é ativado pela assinatura no thelinkpays ou pelo suporte do facin. O painel não marca o plano sozinho.
             </p>
-            {e.plano === "gratis" ? (
-              <>
-                <button class="btn-primary" type="button" disabled={busy} onClick={() => acao("pago", "Plano pago registrado.")}>
-                  Registrar plano pago
-                </button>
-                <button class="btn-secondary" type="button" disabled={busy} onClick={() => acao("mes_avulso", "30 dias registrados.")}>
-                  Registrar 30 dias
-                </button>
-              </>
-            ) : (
-              <button class="btn-secondary" type="button" disabled={busy} onClick={() => acao("gratis", "Voltou ao grátis.")}>
-                Voltar ao grátis
-              </button>
-            )}
-            <button class="btn-secondary" type="button" disabled={busy} onClick={() => acao("usuario_extra", "Mais uma vaga no painel.")}>
-              Abrir vaga de pessoa extra
-            </button>
             </>)}
             <div class="card stack" style={{ gap: 10 }}>
               <strong>Quem entra no painel</strong>
@@ -120,6 +112,19 @@ export function PlanoView() {
                   ? `${e.usuarios} ${e.usuarios === 1 ? "pessoa" : "pessoas"}. No pago não há teto.`
                   : `${e.usuarios} de ${e.usuarios_limite}. No grátis é 1, mais as vagas registradas.`}
               </p>
+              {(equipe.data?.usuarios ?? []).map((u) => (
+                <div key={u.id} class="row-between">
+                  <span>{u.nome || u.email} <span class="caption">{u.dono ? "(dono)" : u.email}</span></span>
+                  {!u.dono && (
+                    <button class="text-btn" type="button" disabled={busy || !senhaDono} onClick={() => void tirar(u.id)}>Tirar</button>
+                  )}
+                </div>
+              ))}
+              <div>
+                <label class="label" for="senha-dono">Senha da conta do dono (para pôr ou tirar alguém)</label>
+                <input id="senha-dono" class="field" type="password" autoComplete="current-password" value={senhaDono}
+                  onInput={(ev) => setSenhaDono((ev.target as HTMLInputElement).value)} />
+              </div>
               <div>
                 <label class="label" for="pessoa-nome">Nome</label>
                 <input id="pessoa-nome" class="field" value={nome} onInput={(ev) => setNome((ev.target as HTMLInputElement).value)} />
@@ -132,7 +137,7 @@ export function PlanoView() {
                 <label class="label" for="pessoa-senha">Senha</label>
                 <input id="pessoa-senha" class="field" type="password" value={senha} onInput={(ev) => setSenha((ev.target as HTMLInputElement).value)} />
               </div>
-              <button class="btn-primary" type="button" disabled={busy || nome.trim().length < 2} onClick={() => void pessoa()}>
+              <button class="btn-primary" type="button" disabled={busy || nome.trim().length < 2 || !senhaDono} onClick={() => void pessoa()}>
                 Registrar pessoa
               </button>
             </div>

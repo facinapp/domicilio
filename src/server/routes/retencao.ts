@@ -5,7 +5,7 @@
 import { Hono } from "hono";
 import { tenantId } from "../lib/tenancy.ts";
 import { requireOwner } from "../lib/auth.ts";
-import { getSettings, nomeEmpresa } from "../lib/settings.ts";
+import { getSettings, nomeVisivel } from "../lib/settings.ts";
 import { listarRetorno } from "../lib/retencao.ts";
 import { retornoMessage, waMeLink } from "../../shared/mensagens.ts";
 
@@ -24,7 +24,7 @@ retencaoRoutes.get("/api/retencao/retorno", async (c) => {
   if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
   const tenant = tenantId(c);
   const settings = await getSettings(tenant);
-  const shopName = nomeEmpresa(c.env as Record<string, unknown>, settings);
+  const shopName = await nomeVisivel(tenant, c.env as Record<string, unknown>, settings);
   const hoje = c.req.query("hoje") || todayISO();
   const rows = await listarRetorno(tenant, settings.retorno_dias, hoje);
   const lista = rows.map((r) => {

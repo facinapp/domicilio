@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { setup, nextWeekday, addDays, criarPedido, ateAgendado, post, patch } from "./test-helpers.ts";
-import { validatePixPayload } from "./lib/pix.ts";
+import { validatePixPayload } from "./core/pix.ts";
 
 const PIX_ENV = {
   FACIN_PIX_CHAVE: "chave-de-teste@exemplo.invalid",
