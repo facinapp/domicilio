@@ -22,6 +22,10 @@ CREATE TABLE IF NOT EXISTS _meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL DEFAULT ''
 );
+-- Toda empresa tem linha aqui, menos o piloto `default`. Empresa antiga
+-- sem linha (setup de PIN antigo) ganha a dela na migração 0002. "Endereço
+-- em uso" não olha só esta tabela: olha todas as que têm tenant_id
+-- (lib/empresa.ts), e a troca de endereço nunca apaga dados de ninguém.
 CREATE TABLE IF NOT EXISTS tenants (
   tenant_id TEXT PRIMARY KEY,
   nome TEXT NOT NULL DEFAULT '',

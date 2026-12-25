@@ -9,10 +9,9 @@
 import { Hono } from "hono";
 import { get, query, run } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
-import { requireOwner, requireOwnerStrict, setupOwnerPin, loginOwnerPin, ownerHasPin, criarPinDaConta } from "../lib/auth.ts";
+import { requireOwner, requireOwnerStrict, setupOwnerPin, loginOwnerPin, ownerHasPin, criarPinDaConta, trocarPin } from "../lib/auth.ts";
 import {
-  LIMITE_CONTA, LIMITE_IP, ipDoPedido, segundosBloqueado, registrarTentativa,
-  limparTentativas, mensagemBloqueio,
+  LIMITE_CONTA, LIMITE_IP, ipDoPedido, tentar, limparTentativas, mensagemBloqueio,
 } from "../core/limite.ts";
 import { getSettings, nomeVisivel } from "../lib/settings.ts";
 import { createSolicitacao, agendarSolicitacao } from "../lib/create-solicitacao.ts";
@@ -82,17 +81,36 @@ ownerRoutes.post("/api/owner/setup", async (c) => {
 ownerRoutes.post("/api/owner/login", async (c) => {
   const tenant = tenantId(c);
   const body = await c.req.json().catch(() => null) as { pin?: string } | null;
-  const chaves = [`pin:${tenant}`, `ip:${ipDoPedido(c)}`];
-  const espera = await segundosBloqueado(chaves);
+  const chaveConta = `pin:${tenant}`;
+  // Conta a tentativa ANTES de conferir o PIN (numa instrução só do D1):
+  // pedidos em paralelo não passam do limite, e cada bloqueio seguido dobra.
+  const espera = await tentar([[chaveConta, LIMITE_CONTA], [`ip:${ipDoPedido(c)}`, LIMITE_IP]]);
   if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const result = await loginOwnerPin(c, tenant, String(body?.pin ?? ""));
-  if (!result.ok) {
-    await registrarTentativa(chaves[0], LIMITE_CONTA);
-    await registrarTentativa(chaves[1], LIMITE_IP);
-    return c.json({ error: result.error }, 401);
-  }
-  await limparTentativas(chaves[0]);
+  if (!result.ok) return c.json({ error: result.error }, 401);
+  await limparTentativas(chaveConta);
   return c.json({ ok: true, token: result.token, tenant });
+});
+
+/**
+ * Troca (ou tira, com `pin_novo` vazio) o PIN que já existe. Token do dono E
+ * o PIN atual ou o e-mail e a senha da conta. Devolve um token novo: os
+ * antigos caem junto com o PIN velho.
+ */
+ownerRoutes.post("/api/owner/pin", async (c) => {
+  const tenant = tenantId(c);
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const body = await c.req.json().catch(() => null) as {
+    pin_novo?: string; pin_atual?: string; email?: string; senha?: string;
+  } | null;
+  const espera = await tentar([[`pin:${tenant}`, LIMITE_CONTA], [`ip:${ipDoPedido(c)}`, LIMITE_IP]]);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
+  const result = await trocarPin(tenant, {
+    pinNovo: String(body?.pin_novo ?? ""), pinAtual: body?.pin_atual, email: body?.email, senha: body?.senha,
+  });
+  if (!result.ok) return c.json({ error: result.error }, result.status ?? 400);
+  await limparTentativas(`pin:${tenant}`);
+  return c.json({ ok: true, token: result.token });
 });
 
 ownerRoutes.get("/api/owner/status", async (c) => {

@@ -107,9 +107,16 @@ export const PEDIDO = (over: Record<string, unknown> = {}) => JSON.stringify({
 export const post = (body: unknown) => ({ method: "POST", body: JSON.stringify(body) });
 export const patch = (body: unknown) => ({ method: "PATCH", body: JSON.stringify(body) });
 
-/** Cria o pedido público e devolve o id interno. */
+let clientesDeTeste = 0;
+
+/**
+ * Cria o pedido público e devolve o id interno. Cada pedido vem de um IP
+ * próprio (um cliente diferente), porque o pedido público tem limite por IP.
+ */
 export async function criarPedido(req: Req, over: Record<string, unknown> = {}, qs = ""): Promise<{ id: number; identifier: string }> {
-  const { res, body } = await req(`/api/public/solicitacoes${qs}`, { method: "POST", body: PEDIDO(over) });
+  const n = ++clientesDeTeste;
+  const ip = `10.${(n >> 16) & 255}.${(n >> 8) & 255}.${n & 255}`;
+  const { res, body } = await req(`/api/public/solicitacoes${qs}`, { method: "POST", body: PEDIDO(over) }, { "cf-connecting-ip": ip });
   assert.equal(res.status, 201, JSON.stringify(body));
   return { id: body.solicitacao.id as number, identifier: body.identifier as string };
 }

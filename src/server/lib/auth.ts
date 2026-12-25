@@ -147,3 +147,48 @@ export async function criarPinDaConta(
   if (!res.changes) return { ok: false, status: 409, error: "PIN já criado para esta empresa." };
   return { ok: true };
 }
+
+/**
+ * Troca o segredo que assina os tokens da empresa e devolve um token novo.
+ * Usado depois de trocar a senha, o PIN ou tirar alguém da equipe: todo
+ * token emitido antes para de valer.
+ */
+export async function trocarSegredo(tenant: string): Promise<string> {
+  const segredo = generateJwtSecret();
+  await run("UPDATE owner_auth SET jwt_secret = ?, updated_at = datetime('now') WHERE tenant_id = ?", [segredo, tenant]);
+  return signOwnerToken(segredo, tenant, 24 * 60 * 60);
+}
+
+/**
+ * Troca ou tira o PIN de uma empresa que já tem PIN. Só com o token (a rota
+ * passa pela guarda) E a prova de quem é: o PIN atual, ou o e-mail e a senha
+ * de uma conta desta empresa. Com a senha, o dono tira um PIN que outra pessoa
+ * criou (o setup aberto antigo) sem precisar saber qual é. `pinNovo` vazio
+ * tira o PIN. Sempre troca o segredo do token: os tokens antigos caem.
+ */
+export async function trocarPin(
+  tenant: string,
+  opts: { pinNovo: string; pinAtual?: string; email?: string; senha?: string },
+): Promise<{ ok: boolean; status?: 400 | 401; error?: string; token?: string }> {
+  const pinNovo = String(opts.pinNovo ?? "");
+  if (pinNovo !== "" && !isValidPin(pinNovo)) return { ok: false, status: 400, error: "PIN inválido. Use de 4 a 8 dígitos." };
+  const row = await getOwnerAuth(tenant);
+  if (!row) return { ok: false, status: 401, error: "Login necessário." };
+  let provado = false;
+  const pinAtual = String(opts.pinAtual ?? "");
+  if (pinAtual && row.pin_hash && (await verifyPin(pinAtual, row.pin_hash))) provado = true;
+  const email = String(opts.email ?? "").trim().toLowerCase();
+  const senha = String(opts.senha ?? "");
+  if (!provado && email && senha) {
+    const conta = await get<{ senha_hash: string }>(
+      "SELECT senha_hash FROM tenant_contas WHERE email = ? AND tenant_id = ?", [email, tenant],
+    ).catch(() => null);
+    if (conta?.senha_hash && (await verifyPin(senha, conta.senha_hash))) provado = true;
+  }
+  if (!provado) return { ok: false, status: 401, error: "Confirme com o PIN atual ou com o e-mail e a senha da conta." };
+  await run(
+    "UPDATE owner_auth SET pin_hash = ?, updated_at = datetime('now') WHERE tenant_id = ?",
+    [pinNovo ? await hashPin(pinNovo) : "", tenant],
+  );
+  return { ok: true, token: await trocarSegredo(tenant) };
+}

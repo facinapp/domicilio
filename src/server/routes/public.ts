@@ -9,6 +9,11 @@
  * observações, nome ou telefone de cliente. O cliente consulta, aprova ou
  * cancela o próprio pedido com o código (SOL-N) E o telefone juntos; só o
  * telefone não lista pedido nenhum.
+ *
+ * Limites (core/limite.ts): criar pedido, 10 por hora por IP em cada empresa;
+ * consultar, aprovar ou cancelar, 10 em 15 min por IP (o código é sequencial:
+ * sem limite, dava para testar SOL-1..N com o telefone de alguém). Empresa
+ * que não existe responde 404 antes de qualquer coisa, sem criar linha.
  */
 import { Hono } from "hono";
 import { get, query } from "../db.ts";
@@ -21,9 +26,23 @@ import {
 import { carregarSolicitacaoFila, gerarFilaParaSolicitacao, cancelarFilaPendente } from "../lib/lembretes.ts";
 import { digitsOnly, isValidPhoneBR, isValidDateBR, minutesToTime, timeToMinutes } from "../../shared/format.ts";
 import { estadoPlano } from "../lib/plg.ts";
+import { empresaExiste } from "../lib/empresa.ts";
+import { LIMITE_PUBLICO, LIMITE_CONSULTA, ipDoPedido, tentar, mensagemBloqueio } from "../core/limite.ts";
 import { ensureSeeded } from "../seed.ts";
 
 export const publicRoutes = new Hono();
+
+// `?tenant=` inventado: 404 antes de ler plano, uso ou thelinkpays, e antes de
+// criar qualquer linha (antes, cada visita criava uma linha de plano).
+publicRoutes.use("/api/public/*", async (c, next) => {
+  if (!(await empresaExiste(tenantId(c)))) return c.json({ error: "Empresa não encontrada." }, 404);
+  await next();
+});
+
+/** Consulta, aprovação e cancelamento por código e telefone: limite por IP. */
+async function limiteConsulta(c: Parameters<typeof ipDoPedido>[0]): Promise<number> {
+  return tentar([[`consulta:${ipDoPedido(c)}`, LIMITE_CONSULTA]]);
+}
 
 /**
  * Campos de um pedido que a rota pública devolve. Nunca o endereço da
@@ -151,6 +170,10 @@ publicRoutes.get("/api/public/disponibilidade", async (c) => {
 publicRoutes.post("/api/public/solicitacoes", async (c) => {
   await ensureSeeded();
   const tenant = tenantId(c);
+  // Por IP em cada empresa. Sem teto por empresa: um teto da loja deixaria
+  // qualquer um, de fora, travar os pedidos dela.
+  const espera = await tentar([[`pub:${tenant}:${ipDoPedido(c)}`, LIMITE_PUBLICO]]);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const body = await c.req.json().catch(() => null) as {
     nome?: string; telefone?: string; email?: string; endereco?: string; servico_id?: number;
     prestador_id?: number; data?: string; hora?: string; observacoes?: string;
@@ -190,6 +213,8 @@ publicRoutes.post("/api/public/solicitacoes", async (c) => {
 publicRoutes.get("/api/public/minhas-solicitacoes", async (c) => {
   await ensureSeeded();
   const tenant = tenantId(c);
+  const espera = await limiteConsulta(c);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const codigo = String(c.req.query("codigo") ?? "").trim().toUpperCase();
   if (!codigo) return c.json({ error: "Informe o código do pedido e o telefone." }, 400);
   const found = await pedidoDoTelefone(tenant, codigo, c.req.query("telefone") ?? "");
@@ -211,6 +236,8 @@ async function pedidoDoTelefone(tenant: string, identifier: string, telefoneRaw:
 publicRoutes.post("/api/public/solicitacoes/:id/aprovar", async (c) => {
   await ensureSeeded();
   const tenant = tenantId(c);
+  const espera = await limiteConsulta(c);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const body = await c.req.json().catch(() => null) as { telefone?: string } | null;
   const found = await pedidoDoTelefone(tenant, c.req.param("id"), body?.telefone ?? "");
   if ("error" in found) return c.json({ error: found.error }, found.status);
@@ -233,6 +260,8 @@ publicRoutes.post("/api/public/solicitacoes/:id/aprovar", async (c) => {
 publicRoutes.post("/api/public/solicitacoes/:id/cancelar", async (c) => {
   await ensureSeeded();
   const tenant = tenantId(c);
+  const espera = await limiteConsulta(c);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const body = await c.req.json().catch(() => null) as { telefone?: string } | null;
   const found = await pedidoDoTelefone(tenant, c.req.param("id"), body?.telefone ?? "");
   if ("error" in found) return c.json({ error: found.error }, found.status);
@@ -250,7 +279,8 @@ publicRoutes.get("/api/public/auth-config", async (c) => {
   const settings = await getSettings(tenant);
   return c.json({
     tenant,
-    google: true,
+    google: typeof (c.env as Record<string, unknown> | undefined)?.GOOGLE_CLIENT_ID === "string"
+      && !!(c.env as Record<string, unknown>).GOOGLE_CLIENT_ID,
     emailSenha: true,
     pin: true,
     shopName: await nomeVisivel(tenant, c.env as Record<string, unknown>, settings),

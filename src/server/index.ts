@@ -13,7 +13,7 @@ import { mensagensRoutes } from "./routes/mensagens.ts";
 import { planoRoutes } from "./routes/plano.ts";
 import { registerPrivacidadeRoute } from "./routes/privacidade.ts";
 import { ensurePlgTables } from "./lib/plg.ts";
-import { configurarThelinkpays } from "./lib/thelinkpays.ts";
+import { configurarThelinkpays, conferirPlanoPago } from "./lib/thelinkpays.ts";
 import { thelinkpaysRoutes } from "./routes/thelinkpays.ts";
 
 export type Env = {
@@ -78,14 +78,13 @@ export function createApp(): Hono<Env> {
       await next();
       return;
     }
-    if (path.startsWith("/api/owner/")) {
-      const owner = await requireOwnerStrict(c as never);
-      if (!owner) return c.json({ error: "Login necessário." }, 401);
-      await next();
-      return;
-    }
-    const owner = await requireOwner(c as never);
+    const owner = path.startsWith("/api/owner/")
+      ? await requireOwnerStrict(c as never)
+      : await requireOwner(c as never);
     if (!owner) return c.json({ error: "Login necessário." }, 401);
+    // Pago pelo thelinkpays e cancelado lá: volta ao grátis no próximo
+    // pedido do dono, sem depender de ele abrir a tela Plano.
+    await conferirPlanoPago(owner.tenant);
     await next();
   });
 

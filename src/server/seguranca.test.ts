@@ -286,8 +286,9 @@ test("endereço: troca uma vez só, leva plano e uso junto, e não troca no plan
   assert.equal(sol.status, 201);
   const orc = await req("POST", `/api/owner/solicitacoes/${sol.body.solicitacao.id}/orcamento`, { descricao: "Serviço", valor: 100 }, empresa.auth);
   assert.equal(orc.status, 200);
-  // Uma visita à vitrine do endereço novo cria linha solta de plano: a troca não pode quebrar.
-  await req("GET", "/api/public/loja?tenant=endereco-novo");
+  // Linha solta de plano grátis no endereço novo (as visitas antigas à vitrine
+  // criavam): a troca apaga só ela e não quebra.
+  sqlite.prepare("INSERT INTO tenant_plano (tenant_id, plano) VALUES ('endereco-novo', 'gratis')").run();
   const troca = await req("POST", "/api/auth/slug", { slug: "endereco-novo" }, empresa.auth);
   assert.equal(troca.status, 200, JSON.stringify(troca.body));
   for (const tabela of ["tenant_plano", "uso_mensal", "uso_registro", "solicitacoes", "owner_auth", "configuracoes"]) {

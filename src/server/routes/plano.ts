@@ -7,6 +7,7 @@ import { Hono } from "hono";
 import { get, query, run } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
 import { hashPin } from "../core/cripto.ts";
+import { trocarSegredo } from "../lib/auth.ts";
 import {
   aplicarAcaoPlano, estadoPlano, exigePago, podeNovoUsuario, type AcaoPlano,
 } from "../lib/plg.ts";
@@ -99,6 +100,23 @@ planoRoutes.post("/api/owner/usuarios", async (c) => {
     [tenant, email, nome, await hashPin(senha)],
   );
   return c.json({ ok: true }, 201);
+});
+
+/**
+ * Tira alguém da empresa. Nunca a última conta (a empresa ficaria sem como
+ * entrar por e-mail). O segredo do token muda: quem saiu perde o acesso na
+ * hora, mesmo com um token ainda dentro das 24 h; quem tirou recebe um novo.
+ */
+planoRoutes.delete("/api/owner/usuarios/:id", async (c) => {
+  const tenant = tenantId(c);
+  const id = Number(c.req.param("id"));
+  if (!Number.isInteger(id) || id <= 0) return c.json({ error: "Usuário inválido." }, 400);
+  const conta = await get<{ id: number }>("SELECT id FROM tenant_contas WHERE id = ? AND tenant_id = ?", [id, tenant]);
+  if (!conta) return c.json({ error: "Usuário não encontrado." }, 404);
+  const total = await get<{ n: number }>("SELECT COUNT(*) as n FROM tenant_contas WHERE tenant_id = ?", [tenant]);
+  if ((total?.n ?? 0) <= 1) return c.json({ error: "A empresa precisa de pelo menos uma conta." }, 400);
+  await run("DELETE FROM tenant_contas WHERE id = ? AND tenant_id = ?", [id, tenant]);
+  return c.json({ ok: true, token: await trocarSegredo(tenant) });
 });
 
 function periodo(c: { req: { query: (n: string) => string | undefined } }): { de: string; ate: string } | { error: string } {
