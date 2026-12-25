@@ -220,3 +220,10 @@ CREATE TABLE IF NOT EXISTS tentativas_login (
   janela_inicio INTEGER NOT NULL DEFAULT 0,
   bloqueado_ate INTEGER NOT NULL DEFAULT 0
 );
+-- Endereço antigo de quem trocou (POST /api/auth/slug): reservado para
+-- sempre, aponta para o endereço atual da empresa.
+CREATE TABLE IF NOT EXISTS slugs_antigos (
+  slug TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  created_at TEXT DEFAULT (datetime('now'))
+);

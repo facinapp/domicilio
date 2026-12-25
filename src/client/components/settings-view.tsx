@@ -3,6 +3,7 @@ import { formatPhoneBR, formatTimeBR } from "../../shared/format";
 import { api, mensagemErro, type DiaHorario, type Settings } from "../api";
 import { ScreenBody } from "./ui";
 import { useLoad } from "./use-load";
+import { AcessoView } from "./acesso-view";
 
 const DIAS = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
 
@@ -177,6 +178,7 @@ export function SettingsView(props: { onSaved: (nome: string) => void }) {
             <button class="btn-primary" type="button" disabled={busy || s.nome.trim().length < 2} onClick={() => void salvar()}>
               {busy ? "Salvando…" : "Salvar ajustes"}
             </button>
+            <AcessoView />
           </div>
         )}
       </ScreenBody>

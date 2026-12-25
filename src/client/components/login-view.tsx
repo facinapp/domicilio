@@ -1,4 +1,4 @@
-import { useEffect, useState } from "preact/hooks";
+import { useState } from "preact/hooks";
 import { api, mensagemErro, setToken } from "../api";
 
 type Modo = "conta" | "pin" | "cadastro" | "recuperar";
@@ -9,11 +9,8 @@ export function LoginView(props: { hasPin: boolean; shopName: string; podeVoltar
   const [senha, setSenha] = useState("");
   const [nome, setNome] = useState("");
   const [pin, setPin] = useState("");
-  const [criarPin, setCriarPin] = useState(!props.hasPin);
   const [erro, setErro] = useState("");
   const [loading, setLoading] = useState(false);
-
-  useEffect(() => { setCriarPin(!props.hasPin); }, [props.hasPin]);
 
   async function entrarConta() {
     setErro("");
@@ -49,7 +46,6 @@ export function LoginView(props: { hasPin: boolean; shopName: string; podeVoltar
     setErro("");
     setLoading(true);
     try {
-      if (criarPin) await api("POST", "/api/owner/setup", { pin });
       const res = await api<{ token: string; tenant: string }>("POST", "/api/owner/login", { pin });
       setToken(res.token, res.tenant);
       props.onDone();
@@ -110,22 +106,17 @@ export function LoginView(props: { hasPin: boolean; shopName: string; podeVoltar
       {modo === "pin" && (
         <form class="stack fade-up" style={{ marginTop: 18 }} onSubmit={(e) => { e.preventDefault(); void entrarPin(); }}>
           <p class="caption" style={{ margin: 0 }}>
-            {criarPin
-              ? "Primeira vez neste aparelho: escolha um PIN de 4 a 8 dígitos."
-              : "PIN de 4 a 8 dígitos da empresa."}
+            {props.hasPin
+              ? "PIN de 4 a 8 dígitos da empresa."
+              : "Esta empresa ainda não tem PIN. Entre com a conta e crie o PIN em Ajustes, com a senha do dono."}
           </p>
           <div>
             <label class="label" for="pin">PIN</label>
             <input id="pin" class="field font-mono" inputMode="numeric" autoComplete="one-time-code" maxLength={8} value={pin}
               onInput={(e) => setPin((e.target as HTMLInputElement).value.replace(/\D/g, "").slice(0, 8))} />
           </div>
-          {!props.hasPin && (
-            <button class="text-btn" type="button" onClick={() => setCriarPin((v) => !v)}>
-              {criarPin ? "Já tenho um PIN" : "Ainda não tenho PIN"}
-            </button>
-          )}
           <button class="btn-primary" type="submit" disabled={loading || pin.length < 4}>
-            {loading ? "Entrando…" : criarPin ? "Criar PIN e entrar" : "Entrar com o PIN"}
+            {loading ? "Entrando…" : "Entrar com o PIN"}
           </button>
         </form>
       )}

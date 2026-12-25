@@ -7,7 +7,8 @@ import { Hono } from "hono";
 import { get, query, run } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
 import { hashPin } from "../core/cripto.ts";
-import { trocarSegredo } from "../lib/auth.ts";
+import { trocarSegredo, pedidoDoSuporte, provarDono, contaDoDono } from "../lib/auth.ts";
+import { LIMITE_CONTA, LIMITE_IP, ipDoPedido, tentar, limparTentativas, mensagemBloqueio } from "../core/limite.ts";
 import {
   aplicarAcaoPlano, estadoPlano, exigePago, podeNovoUsuario, type AcaoPlano,
 } from "../lib/plg.ts";
@@ -22,15 +23,6 @@ planoRoutes.get("/api/owner/plano", async (c) => {
   return c.json(estado);
 });
 
-/** Comparação em tempo constante para o segredo do suporte. */
-function segredoConfere(esperado: string, recebido: string): boolean {
-  const a = new TextEncoder().encode(esperado);
-  const b = new TextEncoder().encode(recebido);
-  let diff = a.length ^ b.length;
-  for (let i = 0; i < Math.max(a.length, b.length); i++) diff |= (a[i] ?? 0) ^ (b[i] ?? 0);
-  return diff === 0;
-}
-
 /**
  * Ativação manual do plano pelo suporte do facin (nunca pelo dono).
  * Protegida pelo segredo FACIN_SUPORTE_TOKEN no header `x-facin-suporte`;
@@ -40,11 +32,12 @@ function segredoConfere(esperado: string, recebido: string): boolean {
  */
 planoRoutes.post("/api/suporte/plano", async (c) => {
   const segredo = (c.env as Record<string, unknown> | undefined)?.FACIN_SUPORTE_TOKEN;
-  const esperado = typeof segredo === "string" ? segredo : "";
-  if (!esperado) return c.json({ error: "A ativação manual do plano não está ligada neste ambiente." }, 503);
-  if (!segredoConfere(esperado, c.req.header("x-facin-suporte") ?? "")) {
-    return c.json({ error: "Acesso do suporte inválido." }, 401);
-  }
+  if (typeof segredo !== "string" || !segredo) return c.json({ error: "A ativação manual do plano não está ligada neste ambiente." }, 503);
+  // Limite por IP: o segredo é longo, mas não custa nada não deixar testar.
+  const espera = await tentar([[`suporte:${ipDoPedido(c)}`, LIMITE_CONTA]]);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
+  if (!pedidoDoSuporte(c as never)) return c.json({ error: "Acesso do suporte inválido." }, 401);
+  await limparTentativas(`suporte:${ipDoPedido(c)}`);
   const tenant = tenantId(c as never);
   if (tenant !== "default") {
     const existe = await get<{ tenant_id: string }>("SELECT tenant_id FROM tenants WHERE tenant_id = ?", [tenant]).catch(() => null);
@@ -75,24 +68,48 @@ planoRoutes.get("/api/owner/usuarios", async (c) => {
     "SELECT id, email, nome FROM tenant_contas WHERE tenant_id = ? ORDER BY id",
     [tenant],
   );
+  const dono = usuarios[0]?.id ?? 0;
   return c.json({
-    usuarios,
+    usuarios: usuarios.map((u) => ({ ...u, dono: u.id === dono })),
     limite: estado.usuarios_limite,
     usados: estado.usuarios,
   });
 });
 
+/**
+ * Confirmação do dono para mexer na equipe: a senha da conta do dono
+ * (`senha_dono`), ou o PIN atual numa empresa sem conta. Um token sozinho
+ * (roubado, ou o de alguém da equipe) não põe nem tira ninguém.
+ */
+async function confirmaDono(
+  c: { req: { header: (n: string) => string | undefined } }, tenant: string,
+  body: { senha_dono?: string; pin_atual?: string } | null,
+): Promise<{ error: string; status: 401 | 429 } | null> {
+  const chave = `trocaequipe:${tenant}`;
+  const espera = await tentar([[chave, LIMITE_CONTA], [`ip:${ipDoPedido(c as never)}`, LIMITE_IP]]);
+  if (espera > 0) return { error: mensagemBloqueio(espera), status: 429 };
+  if (!(await provarDono(tenant, { senha: body?.senha_dono, pinAtual: body?.pin_atual }, false))) {
+    return { error: "Confirme com a senha da conta do dono.", status: 401 };
+  }
+  await limparTentativas(chave);
+  return null;
+}
+
 planoRoutes.post("/api/owner/usuarios", async (c) => {
   const tenant = tenantId(c);
   const porta = await podeNovoUsuario(tenant);
   if (!porta.ok) return c.json({ error: porta.error }, 403);
-  const body = await c.req.json().catch(() => null) as { email?: string; senha?: string; nome?: string } | null;
+  const body = await c.req.json().catch(() => null) as {
+    email?: string; senha?: string; nome?: string; senha_dono?: string; pin_atual?: string;
+  } | null;
   const email = String(body?.email ?? "").trim().toLowerCase();
   const senha = String(body?.senha ?? "");
   const nome = String(body?.nome ?? "").trim();
   if (!EMAIL_RE.test(email)) return c.json({ error: "E-mail inválido." }, 400);
   if (senha.length < 6) return c.json({ error: "A senha precisa de pelo menos 6 caracteres." }, 400);
   if (nome.length < 2) return c.json({ error: "Informe o nome de quem vai entrar." }, 400);
+  const barrado = await confirmaDono(c, tenant, body);
+  if (barrado) return c.json({ error: barrado.error }, barrado.status);
   const dupe = await get<{ email: string }>("SELECT email FROM tenant_contas WHERE email = ?", [email]);
   if (dupe) return c.json({ error: "Este e-mail já tem conta." }, 409);
   await run(
@@ -103,9 +120,10 @@ planoRoutes.post("/api/owner/usuarios", async (c) => {
 });
 
 /**
- * Tira alguém da empresa. Nunca a última conta (a empresa ficaria sem como
- * entrar por e-mail). O segredo do token muda: quem saiu perde o acesso na
- * hora, mesmo com um token ainda dentro das 24 h; quem tirou recebe um novo.
+ * Tira alguém da empresa. Só o dono (senha da conta do dono), e nunca a conta
+ * do dono (a mais antiga): quem entrou pela equipe não expulsa o dono. O
+ * segredo do token muda: quem saiu perde o acesso na hora, mesmo com um
+ * token ainda dentro das 24 h; quem tirou recebe um novo.
  */
 planoRoutes.delete("/api/owner/usuarios/:id", async (c) => {
   const tenant = tenantId(c);
@@ -113,8 +131,11 @@ planoRoutes.delete("/api/owner/usuarios/:id", async (c) => {
   if (!Number.isInteger(id) || id <= 0) return c.json({ error: "Usuário inválido." }, 400);
   const conta = await get<{ id: number }>("SELECT id FROM tenant_contas WHERE id = ? AND tenant_id = ?", [id, tenant]);
   if (!conta) return c.json({ error: "Usuário não encontrado." }, 404);
-  const total = await get<{ n: number }>("SELECT COUNT(*) as n FROM tenant_contas WHERE tenant_id = ?", [tenant]);
-  if ((total?.n ?? 0) <= 1) return c.json({ error: "A empresa precisa de pelo menos uma conta." }, 400);
+  const dono = await contaDoDono(tenant);
+  if (!dono || dono.id === id) return c.json({ error: "A conta do dono não sai da empresa." }, 400);
+  const body = await c.req.json().catch(() => null) as { senha_dono?: string } | null;
+  const barrado = await confirmaDono(c, tenant, body);
+  if (barrado) return c.json({ error: barrado.error }, barrado.status);
   await run("DELETE FROM tenant_contas WHERE id = ? AND tenant_id = ?", [id, tenant]);
   return c.json({ ok: true, token: await trocarSegredo(tenant) });
 });

@@ -7,13 +7,16 @@
  *
  * O domicílio vai à casa do cliente: nenhuma rota daqui devolve endereço,
  * observações, nome ou telefone de cliente. O cliente consulta, aprova ou
- * cancela o próprio pedido com o código (SOL-N) E o telefone juntos; só o
+ * cancela o próprio pedido com o código (SOL-N-XXXXXXX) E o telefone juntos; só o
  * telefone não lista pedido nenhum.
  *
- * Limites (core/limite.ts): criar pedido, 10 por hora por IP em cada empresa;
- * consultar, aprovar ou cancelar, 10 em 15 min por IP (o código é sequencial:
- * sem limite, dava para testar SOL-1..N com o telefone de alguém). Empresa
- * que não existe responde 404 antes de qualquer coisa, sem criar linha.
+ * Limites (core/limite.ts): criar pedido, LIMITE_PUBLICO por IP em cada
+ * empresa, contado só depois de o pedido passar na validação (erro de
+ * formulário não pesa); consultar, aprovar ou cancelar, LIMITE_CONSULTA por
+ * IP em cada empresa. O código público tem final aleatório (SOL-N-XXXXXXX):
+ * os códigos antigos, só com o número, não abrem nada por aqui. Empresa que
+ * não existe (ou endereço antigo de quem trocou) responde 404 antes de
+ * qualquer coisa, sem criar linha.
  */
 import { Hono } from "hono";
 import { get, query } from "../db.ts";
@@ -26,8 +29,9 @@ import {
 import { carregarSolicitacaoFila, gerarFilaParaSolicitacao, cancelarFilaPendente } from "../lib/lembretes.ts";
 import { digitsOnly, isValidPhoneBR, isValidDateBR, minutesToTime, timeToMinutes } from "../../shared/format.ts";
 import { estadoPlano } from "../lib/plg.ts";
-import { empresaExiste } from "../lib/empresa.ts";
+import { empresaExiste, enderecoNovo } from "../lib/empresa.ts";
 import { LIMITE_PUBLICO, LIMITE_CONSULTA, ipDoPedido, tentar, mensagemBloqueio } from "../core/limite.ts";
+import { codigoPublicoValido } from "../lib/identifiers.ts";
 import { ensureSeeded } from "../seed.ts";
 
 export const publicRoutes = new Hono();
@@ -35,14 +39,21 @@ export const publicRoutes = new Hono();
 // `?tenant=` inventado: 404 antes de ler plano, uso ou thelinkpays, e antes de
 // criar qualquer linha (antes, cada visita criava uma linha de plano).
 publicRoutes.use("/api/public/*", async (c, next) => {
-  if (!(await empresaExiste(tenantId(c)))) return c.json({ error: "Empresa não encontrada." }, 404);
+  const tenant = tenantId(c);
+  if (!(await empresaExiste(tenant))) {
+    // Endereço antigo de uma empresa que trocou: diz o novo, não serve nada.
+    const novo = await enderecoNovo(tenant);
+    return c.json({ error: "Empresa não encontrada.", ...(novo ? { endereco_novo: novo } : {}) }, 404);
+  }
   await next();
 });
 
-/** Consulta, aprovação e cancelamento por código e telefone: limite por IP. */
+/** Consulta, aprovação e cancelamento por código e telefone: limite por IP em cada empresa. */
 async function limiteConsulta(c: Parameters<typeof ipDoPedido>[0]): Promise<number> {
-  return tentar([[`consulta:${ipDoPedido(c)}`, LIMITE_CONSULTA]]);
+  return tentar([[`consulta:${tenantId(c)}:${ipDoPedido(c)}`, LIMITE_CONSULTA]]);
 }
+
+const CODIGO_ANTIGO = "Este código é de um pedido antigo. Fale com a empresa pelo WhatsApp para consultar, aprovar ou cancelar.";
 
 /**
  * Campos de um pedido que a rota pública devolve. Nunca o endereço da
@@ -170,10 +181,6 @@ publicRoutes.get("/api/public/disponibilidade", async (c) => {
 publicRoutes.post("/api/public/solicitacoes", async (c) => {
   await ensureSeeded();
   const tenant = tenantId(c);
-  // Por IP em cada empresa. Sem teto por empresa: um teto da loja deixaria
-  // qualquer um, de fora, travar os pedidos dela.
-  const espera = await tentar([[`pub:${tenant}:${ipDoPedido(c)}`, LIMITE_PUBLICO]]);
-  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const body = await c.req.json().catch(() => null) as {
     nome?: string; telefone?: string; email?: string; endereco?: string; servico_id?: number;
     prestador_id?: number; data?: string; hora?: string; observacoes?: string;
@@ -191,6 +198,13 @@ publicRoutes.post("/api/public/solicitacoes", async (c) => {
     hora: String(body.hora ?? ""),
     observacoes: body.observacoes ?? "",
     origem: "pedido_publico",
+    // Por IP em cada empresa, contado só com o pedido já validado. Sem teto
+    // por empresa: um teto da loja deixaria qualquer um, de fora, travar os
+    // pedidos dela.
+    antesDeGravar: async () => {
+      const espera = await tentar([[`pub:${tenant}:${ipDoPedido(c)}`, LIMITE_PUBLICO]]);
+      return espera > 0 ? { error: mensagemBloqueio(espera), status: 429 } : null;
+    },
   });
   if (!result.ok) return c.json({ error: result.error }, (result.status ?? 400) as 400);
   const solicitacao = await getSolicitacaoByIdentifier(tenant, result.identifier!);
@@ -205,7 +219,7 @@ publicRoutes.post("/api/public/solicitacoes", async (c) => {
 });
 
 /**
- * O cliente consulta o próprio pedido: código (SOL-N) E telefone. Antes
+ * O cliente consulta o próprio pedido: código (SOL-N-XXXXXXX) E telefone. Antes
  * bastava o telefone, e a resposta listava endereço, observações e nome de
  * todos os pedidos daquele número — telefone se adivinha, código e
  * telefone juntos, não.
@@ -225,7 +239,12 @@ publicRoutes.get("/api/public/minhas-solicitacoes", async (c) => {
 async function pedidoDoTelefone(tenant: string, identifier: string, telefoneRaw: string) {
   const telefone = digitsOnly(telefoneRaw ?? "");
   if (!isValidPhoneBR(telefone)) return { error: "Informe o telefone com DDD.", status: 400 as const };
-  const sol = await getSolicitacaoByIdentifier(tenant, identifier.trim().toUpperCase());
+  const codigo = identifier.trim().toUpperCase();
+  if (!codigoPublicoValido(codigo)) {
+    // Código antigo (só o número, sequencial): não abre nada pela rota pública.
+    return { error: /^[A-Z]{1,10}-\d+$/.test(codigo) ? CODIGO_ANTIGO : "Pedido não encontrado.", status: 404 as const };
+  }
+  const sol = await getSolicitacaoByIdentifier(tenant, codigo);
   if (!sol || digitsOnly(String(sol.cliente_phone ?? "")) !== telefone) {
     return { error: "Pedido não encontrado.", status: 404 as const };
   }

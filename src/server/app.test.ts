@@ -34,11 +34,11 @@ test("API: seed do piloto carrega 3 prestadores e 6 serviços com os preços cer
   assert.equal(loja.body.pix.configurado, false);
 });
 
-test("API: pedido público cria SOL-1 solicitado com endereço e sem ocupar a agenda", async () => {
+test("API: pedido público cria SOL-1-XXXXXXX solicitado com endereço e sem ocupar a agenda", async () => {
   const { req } = setup();
   const { res, body } = await req("/api/public/solicitacoes", { method: "POST", body: PEDIDO() });
   assert.equal(res.status, 201, JSON.stringify(body));
-  assert.equal(body.identifier, "SOL-1");
+  assert.match(body.identifier, /^SOL-1-[A-HJKMNP-Z2-9]{7}$/);
   assert.equal(body.status, "solicitado");
   assert.equal(body.total, 120);
   // A resposta pública nunca traz endereço, observações ou dados do cliente;
@@ -54,7 +54,7 @@ test("API: pedido público cria SOL-1 solicitado com endereço e sem ocupar a ag
   const agenda = await req(`/api/owner/agenda?data=${nextWeekday()}`);
   assert.equal(agenda.body.visitas.length, 0);
   const segundo = await req("/api/public/solicitacoes", { method: "POST", body: PEDIDO({ telefone: "(81) 98888-7777" }) });
-  assert.equal(segundo.body.identifier, "SOL-2");
+  assert.match(segundo.body.identifier, /^SOL-2-[A-HJKMNP-Z2-9]{7}$/);
 });
 
 test("API: pedido valida telefone com DDD, endereço completo, serviço, data e hora", async () => {

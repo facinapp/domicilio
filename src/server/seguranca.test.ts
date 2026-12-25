@@ -83,8 +83,8 @@ test("setup: PIN de outra empresa dá 404; empresa cadastrada sem token não gan
   const reserva = sqlite.prepare("SELECT COUNT(*) as n FROM owner_auth WHERE tenant_id = 'empresa-alheia'").get() as { n: number };
   assert.equal(reserva.n, 0, "o setup reservou o acesso de um slug futuro");
   const vitima = await criarEmpresa(req, "Empresa Alvo");
-  const ataque = await req("POST", "/api/owner/setup", { pin: "1234" }, { "x-facin-tenant": vitima.tenant });
-  assert.equal(ataque.status, 401);
+  const ataque = await req("POST", "/api/owner/setup", { pin: "123456" }, { "x-facin-tenant": vitima.tenant });
+  assert.equal(ataque.status, 404);
   const row = sqlite.prepare("SELECT pin_hash FROM owner_auth WHERE tenant_id = ?").get(vitima.tenant) as { pin_hash: string };
   assert.equal(row.pin_hash, "", "o PIN da empresa foi criado sem login");
   const login = await req("POST", "/api/owner/login", { pin: "1234" }, { "x-facin-tenant": vitima.tenant });
@@ -111,13 +111,13 @@ test("guarda: sem token é 401 mesmo sem PIN; token de outra empresa também", a
 });
 
 test("limite: 5 PINs errados bloqueiam o 6º, até o certo; senha e cadastro também", async () => {
-  const { req } = setup();
-  assert.equal((await req("POST", "/api/owner/setup", { pin: "2468" })).status, 200);
+  const { req } = setup({ FACIN_SUPORTE_TOKEN: "segredo-do-suporte-bem-comprido-123" });
+  assert.equal((await req("POST", "/api/owner/setup", { pin: "246813" }, { "x-facin-suporte": "segredo-do-suporte-bem-comprido-123" })).status, 200);
   for (let i = 0; i < 5; i++) {
     const r = await req("POST", "/api/owner/login", { pin: "1111" }, { "cf-connecting-ip": "203.0.113.9" });
     assert.equal(r.status, 401);
   }
-  const bloqueado = await req("POST", "/api/owner/login", { pin: "2468" }, { "cf-connecting-ip": "203.0.113.10" });
+  const bloqueado = await req("POST", "/api/owner/login", { pin: "246813" }, { "cf-connecting-ip": "203.0.113.10" });
   assert.equal(bloqueado.status, 429);
   assert.match(String(bloqueado.body.error), /tentativas|minuto/i);
 

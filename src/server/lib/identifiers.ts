@@ -1,5 +1,12 @@
 /**
- * Identificadores de solicitação — `SOL-N` (SOL-1, SOL-2, ...).
+ * Identificadores de solicitação — `SOL-N-XXXXXXX` (ex.: SOL-123-K7Q2MXA).
+ *
+ * O número continua sequencial (o dono fala "o pedido 123"), mas o código
+ * ganha um final aleatório de 7 caracteres (alfabeto de 31, sem 0/O e 1/I/L:
+ * cerca de 34 bits). Com o número sozinho, quem sabia o telefone de alguém e
+ * tinha um pedido próprio achava o pedido do vizinho em poucas tentativas.
+ * A rota pública só aceita o formato novo (`codigoPublicoValido`); os
+ * códigos antigos (`SOL-N`) continuam no painel do dono.
  *
  * O número vem de um contador ÚNICO do D1 (`_meta.solicitacao_counter`),
  * incrementado numa instrução só (UPDATE ... RETURNING), sem corrida entre
@@ -29,6 +36,30 @@ async function alinharContador(): Promise<void> {
   alinhado = true;
 }
 
+const ALFABETO = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+const TAMANHO_SUFIXO = 7;
+
+/** Final aleatório do código (crypto.getRandomValues, sem viés de módulo). */
+export function sufixoAleatorio(tamanho = TAMANHO_SUFIXO): string {
+  let out = "";
+  const limite = 256 - (256 % ALFABETO.length);
+  while (out.length < tamanho) {
+    const bytes = new Uint8Array(tamanho * 2);
+    crypto.getRandomValues(bytes);
+    for (const b of bytes) {
+      if (b < limite && out.length < tamanho) out += ALFABETO[b % ALFABETO.length];
+    }
+  }
+  return out;
+}
+
+const CODIGO_NOVO = new RegExp(`^[A-Z]{1,10}-\\d+-[${ALFABETO}]{${TAMANHO_SUFIXO}}$`);
+
+/** Código no formato novo (com final aleatório): o único que a rota pública aceita. */
+export function codigoPublicoValido(codigo: string): boolean {
+  return CODIGO_NOVO.test(codigo);
+}
+
 /** Próximo identificador de solicitação (único no D1 inteiro). */
 export async function nextSolicitacaoIdentifier(): Promise<string> {
   if (!alinhado) await alinharContador();
@@ -38,5 +69,5 @@ export async function nextSolicitacaoIdentifier(): Promise<string> {
   const next = parseInt(row?.value ?? "", 10);
   if (!Number.isFinite(next)) throw new Error("Contador de solicitações indisponível.");
   const prefix = await get<{ value: string }>("SELECT value FROM _meta WHERE key = 'solicitacao_prefix'");
-  return `${prefix?.value || "SOL"}-${next}`;
+  return `${prefix?.value || "SOL"}-${next}-${sufixoAleatorio()}`;
 }

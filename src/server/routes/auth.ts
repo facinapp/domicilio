@@ -7,7 +7,8 @@
  *   - POST /api/auth/login: e-mail + senha -> token + tenant.
  *   - POST /api/auth/google: id_token do Google (GIS), conferido no Google
  *     (core/google.ts: assinatura, aud, iss, exp, e-mail verificado) ->
- *     conta pelo google_sub. E-mail que já tem conta com senha não é ligado
+ *     conta pelo google_sub, e só se o e-mail verificado for o da conta
+ *     (um id plantado pelo código antigo não abre a conta de outro). E-mail que já tem conta com senha não é ligado
  *     nem aberto pelo Google (409): o cadastro não confirma o e-mail. Cria o
  *     tenant quando é a primeira vez. Sem GOOGLE_CLIENT_ID, 503.
  *   - POST /api/auth/senha: troca a senha (token + senha atual) e troca o
@@ -170,7 +171,9 @@ authRoutes.post("/api/auth/senha", async (c) => {
   const nova = String(body?.senha_nova ?? "");
   if (!EMAIL_RE.test(email) || !atual) return c.json({ error: "Informe o e-mail e a senha atual." }, 400);
   if (nova.length < 6) return c.json({ error: "A senha nova precisa de pelo menos 6 caracteres." }, 400);
-  const chaveConta = `senha:${email}`;
+  // Chave da troca, por empresa: um dono logado de outra empresa não trava
+  // o login por senha (`senha:<email>`) de ninguém.
+  const chaveConta = `trocasenha:${tenant}`;
   const espera = await tentar([[chaveConta, LIMITE_CONTA], [`ip:${ipDoPedido(c)}`, LIMITE_IP]]);
   if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const conta = await get<{ senha_hash: string }>(
@@ -193,10 +196,16 @@ authRoutes.post("/api/auth/google", async (c) => {
   const claims = await verificarIdTokenGoogle(clientId, String(body?.id_token ?? ""));
   if (!claims) return c.json({ error: "Não consegui confirmar sua conta Google — tente de novo." }, 401);
   // 1) Conta já ligada a este Google: entra.
-  const ligada = await get<{ tenant_id: string }>(
-    "SELECT tenant_id FROM tenant_contas WHERE google_sub = ? AND google_sub <> ''", [claims.sub],
+  const ligada = await get<{ tenant_id: string; email: string }>(
+    "SELECT tenant_id, email FROM tenant_contas WHERE google_sub = ? AND google_sub <> ''", [claims.sub],
   ).catch(() => null);
   if (ligada) {
+    // O código antigo gravava o `google_sub` de um token sem assinatura em
+    // qualquer conta: alguém pode ter plantado o próprio Google na conta de
+    // outra pessoa. Só entra se o e-mail verificado do Google for o da conta.
+    if (ligada.email.trim().toLowerCase() !== claims.email.trim().toLowerCase()) {
+      return c.json({ error: "Esta conta Google não é a da conta da empresa. Entre com e-mail e senha." }, 409);
+    }
     return c.json({ ok: true, token: await issueToken(ligada.tenant_id), tenant: ligada.tenant_id });
   }
   // 2) O e-mail já tem conta e não é deste Google. O cadastro não confirma o
@@ -236,6 +245,8 @@ authRoutes.post("/api/auth/google", async (c) => {
  * não só em `tenants`: uma empresa antiga sem linha em `tenants` tem dono,
  * clientes e pedidos, e a troca nunca apaga nada dela (409). Só a linha
  * solta de plano grátis de um endereço livre é apagada antes de mover.
+ * O endereço antigo fica em `slugs_antigos`: ninguém mais o pega, e a
+ * vitrine nele responde 404 com o endereço novo.
  */
 authRoutes.post("/api/auth/slug", async (c) => {
   const tenant = tenantId(c);
@@ -262,7 +273,23 @@ authRoutes.post("/api/auth/slug", async (c) => {
   }
   if (await slugEmUso(slug)) return c.json({ error: "Este endereço já está em uso." }, 409);
   await limparLinhaSolta(slug);
-  await run("UPDATE tenants SET tenant_id = ?, slug_trocado_em = datetime('now') WHERE tenant_id = ?", [slug, tenant]);
+  // Atômico: só uma troca passa. O UPDATE confere que a empresa ainda está no
+  // endereço atual e ainda não trocou; duas trocas ao mesmo tempo (dois
+  // toques, duas abas) não partem a empresa em dois endereços.
+  let mudou = 0;
+  try {
+    const res = await run(
+      "UPDATE tenants SET tenant_id = ?, slug_trocado_em = datetime('now') WHERE tenant_id = ? AND slug_trocado_em = ''",
+      [slug, tenant],
+    );
+    mudou = Number(res.changes ?? 0);
+  } catch {
+    return c.json({ error: "Este endereço já está em uso." }, 409);
+  }
+  if (!mudou) return c.json({ error: "O endereço já foi trocado uma vez. Para trocar de novo, fale com o suporte." }, 403);
+  // O endereço antigo fica reservado para sempre, apontando para o novo.
+  await run("UPDATE slugs_antigos SET tenant_id = ? WHERE tenant_id = ?", [slug, tenant]);
+  await run("INSERT OR REPLACE INTO slugs_antigos (slug, tenant_id) VALUES (?, ?)", [tenant, slug]);
   for (const table of TABELAS_TENANT) {
     await run(`UPDATE ${table} SET tenant_id = ? WHERE tenant_id = ?`, [slug, tenant]);
   }

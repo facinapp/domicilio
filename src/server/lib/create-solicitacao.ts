@@ -33,6 +33,13 @@ export interface CreateSolicitacaoInput {
   hora: string;
   observacoes?: string;
   origem?: string;
+  /**
+   * Chamado depois de o pedido passar em toda a validação (formulário,
+   * serviço, horário livre) e antes de gravar qualquer coisa. A rota pública
+   * conta aqui o limite por IP: erro de formulário ou horário ocupado não
+   * gasta tentativa. Devolver um erro interrompe sem gravar nada.
+   */
+  antesDeGravar?: () => Promise<{ error: string; status: number } | null>;
 }
 
 export interface CreateSolicitacaoResult {
@@ -156,6 +163,10 @@ export async function createSolicitacao(
     tenant, settings, servico, prestadorId, data: input.data, hora: input.hora, now,
   });
   if (!horario.ok) return { ok: false, error: horario.error, status: horario.status };
+  if (input.antesDeGravar) {
+    const barrado = await input.antesDeGravar();
+    if (barrado) return { ok: false, error: barrado.error, status: barrado.status };
+  }
 
   let cliente = await get<{ id: number; name: string }>(
     "SELECT id, name FROM clientes WHERE tenant_id = ? AND phone = ?",

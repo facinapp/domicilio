@@ -56,25 +56,24 @@ async function atualizarFila(c: Ctx, tenant: string, id: number, limpar?: TipoFi
 
 /* ---------- PIN do dono ---------- */
 
-// Sem token, o setup só cria o primeiro PIN do piloto (`default`) numa
-// instalação nova. Uma empresa cadastrada só cria o PIN já logada na conta.
+// Com o token do dono, o setup cria o primeiro PIN de uma empresa que entra
+// pela conta, e só com a senha da conta do dono (`senha`). Sem token, só o
+// suporte (header `x-facin-suporte`) cria um PIN: o do piloto `default` ou de
+// uma empresa sem PIN. Sem token e sem o segredo, 404.
 ownerRoutes.post("/api/owner/setup", async (c) => {
   const tenant = tenantId(c);
-  const body = await c.req.json().catch(() => null) as { pin?: string } | null;
+  const body = await c.req.json().catch(() => null) as { pin?: string; senha?: string; email?: string } | null;
   const pin = String(body?.pin ?? "");
   if (await requireOwner(c as never)) {
-    const result = await criarPinDaConta(tenant, pin);
+    const espera = await tentar([[`trocapin:${tenant}`, LIMITE_CONTA], [`ip:${ipDoPedido(c)}`, LIMITE_IP]]);
+    if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
+    const result = await criarPinDaConta(tenant, pin, { senha: body?.senha, email: body?.email });
     if (!result.ok) return c.json({ error: result.error }, result.status ?? 400);
-    return c.json({ ok: true });
+    await limparTentativas(`trocapin:${tenant}`);
+    return c.json({ ok: true, token: result.token });
   }
-  if (await ownerHasPin(c, tenant)) {
-    return c.json({ error: "PIN já criado para esta empresa — entre com o PIN." }, 409);
-  }
-  const result = await setupOwnerPin(c, tenant, pin);
-  if (!result.ok) {
-    if (result.status === 409) return c.json({ error: "Entre com a conta da empresa para criar o PIN." }, 401);
-    return c.json({ error: result.error }, result.status ?? 400);
-  }
+  const result = await setupOwnerPin(c as never, tenant, pin);
+  if (!result.ok) return c.json({ error: result.error }, result.status ?? 400);
   return c.json({ ok: true });
 });
 
@@ -93,8 +92,8 @@ ownerRoutes.post("/api/owner/login", async (c) => {
 });
 
 /**
- * Troca (ou tira, com `pin_novo` vazio) o PIN que já existe. Token do dono E
- * o PIN atual ou o e-mail e a senha da conta. Devolve um token novo: os
+ * Troca (ou tira, com `pin_novo` vazio) o PIN. Token do dono E o PIN atual
+ * ou a senha da conta do dono (sem PIN ainda: só a senha). Devolve um token novo: os
  * antigos caem junto com o PIN velho.
  */
 ownerRoutes.post("/api/owner/pin", async (c) => {
@@ -103,13 +102,14 @@ ownerRoutes.post("/api/owner/pin", async (c) => {
   const body = await c.req.json().catch(() => null) as {
     pin_novo?: string; pin_atual?: string; email?: string; senha?: string;
   } | null;
-  const espera = await tentar([[`pin:${tenant}`, LIMITE_CONTA], [`ip:${ipDoPedido(c)}`, LIMITE_IP]]);
+  // Chave própria da troca: errar a confirmação aqui não trava o login por PIN.
+  const espera = await tentar([[`trocapin:${tenant}`, LIMITE_CONTA], [`ip:${ipDoPedido(c)}`, LIMITE_IP]]);
   if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const result = await trocarPin(tenant, {
     pinNovo: String(body?.pin_novo ?? ""), pinAtual: body?.pin_atual, email: body?.email, senha: body?.senha,
   });
   if (!result.ok) return c.json({ error: result.error }, result.status ?? 400);
-  await limparTentativas(`pin:${tenant}`);
+  await limparTentativas(`trocapin:${tenant}`);
   return c.json({ ok: true, token: result.token });
 });
 
