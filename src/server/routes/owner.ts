@@ -3,15 +3,18 @@
  * execução, conclusão), agenda de visitas, cadastros e caixa.
  *
  * O PIN (setup/login/status) é público por necessidade; o resto passa
- * pela guarda do index.ts e exige login (Access, conta ou PIN).
- * Com o Access configurado, o token da conta e a sessão por PIN
- * continuam válidos. Sem credencial, 401.
+ * pela guarda do index.ts e exige o token do dono do próprio tenant.
+ * O login por PIN tem limite de tentativas por tenant e por IP.
  */
 import { Hono } from "hono";
 import { get, query, run } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
-import { requireOwner, requireOwnerStrict, setupOwnerPin, loginOwnerPin, ownerHasPin, accessConfigured } from "../lib/auth.ts";
-import { getSettings, nomeEmpresa, nomeVisivel } from "../lib/settings.ts";
+import { requireOwner, requireOwnerStrict, setupOwnerPin, loginOwnerPin, ownerHasPin, criarPinDaConta } from "../lib/auth.ts";
+import {
+  LIMITE_CONTA, LIMITE_IP, ipDoPedido, segundosBloqueado, registrarTentativa,
+  limparTentativas, mensagemBloqueio,
+} from "../core/limite.ts";
+import { getSettings, nomeVisivel } from "../lib/settings.ts";
 import { createSolicitacao, agendarSolicitacao } from "../lib/create-solicitacao.ts";
 import {
   getSolicitacao, listSolicitacoes, listSolicitacoesForDate, listSolicitacoesForCliente,
@@ -47,20 +50,31 @@ async function atualizarFila(c: Ctx, tenant: string, id: number, limpar?: TipoFi
   const sol = await carregarSolicitacaoFila(tenant, id);
   if (sol) {
     await gerarFilaParaSolicitacao(
-      tenant, nomeEmpresa(c.env as Record<string, unknown>, settings), sol, settings.lembrete_janelas,
+      tenant, await nomeVisivel(tenant, c.env as Record<string, unknown>, settings), sol, settings.lembrete_janelas,
     );
   }
 }
 
 /* ---------- PIN do dono ---------- */
 
+// Sem token, o setup só cria o primeiro PIN do piloto (`default`) numa
+// instalação nova. Uma empresa cadastrada só cria o PIN já logada na conta.
 ownerRoutes.post("/api/owner/setup", async (c) => {
   const tenant = tenantId(c);
   const body = await c.req.json().catch(() => null) as { pin?: string } | null;
-  const result = await setupOwnerPin(c, tenant, String(body?.pin ?? ""));
+  const pin = String(body?.pin ?? "");
+  if (await requireOwner(c as never)) {
+    const result = await criarPinDaConta(tenant, pin);
+    if (!result.ok) return c.json({ error: result.error }, result.status ?? 400);
+    return c.json({ ok: true });
+  }
+  if (await ownerHasPin(c, tenant)) {
+    return c.json({ error: "PIN já criado para esta empresa — entre com o PIN." }, 409);
+  }
+  const result = await setupOwnerPin(c, tenant, pin);
   if (!result.ok) {
-    const status = result.error?.includes("já criado") ? 409 : 400;
-    return c.json({ error: result.error }, status);
+    if (result.status === 409) return c.json({ error: "Entre com a conta da empresa para criar o PIN." }, 401);
+    return c.json({ error: result.error }, result.status ?? 400);
   }
   return c.json({ ok: true });
 });
@@ -68,21 +82,29 @@ ownerRoutes.post("/api/owner/setup", async (c) => {
 ownerRoutes.post("/api/owner/login", async (c) => {
   const tenant = tenantId(c);
   const body = await c.req.json().catch(() => null) as { pin?: string } | null;
+  const chaves = [`pin:${tenant}`, `ip:${ipDoPedido(c)}`];
+  const espera = await segundosBloqueado(chaves);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const result = await loginOwnerPin(c, tenant, String(body?.pin ?? ""));
-  if (!result.ok) return c.json({ error: result.error }, 401);
+  if (!result.ok) {
+    await registrarTentativa(chaves[0], LIMITE_CONTA);
+    await registrarTentativa(chaves[1], LIMITE_IP);
+    return c.json({ error: result.error }, 401);
+  }
+  await limparTentativas(chaves[0]);
   return c.json({ ok: true, token: result.token, tenant });
 });
 
 ownerRoutes.get("/api/owner/status", async (c) => {
   const tenant = tenantId(c);
   const hasPin = await ownerHasPin(c, tenant);
-  return c.json({ tenant, hasPin, accessConfigured: accessConfigured(c) });
+  return c.json({ tenant, hasPin });
 });
 
 ownerRoutes.get("/api/owner/me", async (c) => {
-  const owner = await requireOwnerStrict(c);
+  const owner = await requireOwnerStrict(c as never);
   if (!owner) return c.json({ error: "Login necessário." }, 401);
-  return c.json({ tenant: owner.tenant, email: owner.email ?? null, iss: owner.iss ?? null });
+  return c.json({ tenant: owner.tenant, iss: owner.iss ?? null });
 });
 
 /* ---------- Resumo, caixa e agenda ---------- */

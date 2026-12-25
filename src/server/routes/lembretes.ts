@@ -8,7 +8,7 @@
 import { Hono } from "hono";
 import { tenantId } from "../lib/tenancy.ts";
 import { requireOwner } from "../lib/auth.ts";
-import { getSettings, nomeEmpresa } from "../lib/settings.ts";
+import { getSettings, nomeVisivel } from "../lib/settings.ts";
 import {
   listarFila, gerarFilaParaSolicitacao, carregarSolicitacaoFila, marcarFilaEnviada,
 } from "../lib/lembretes.ts";
@@ -38,7 +38,7 @@ lembretesRoutes.post("/api/lembretes/gerar", async (c) => {
   const sol = await carregarSolicitacaoFila(tenant, solicitacaoId);
   if (!sol) return c.json({ error: "Solicitação não encontrada." }, 404);
   const total = await gerarFilaParaSolicitacao(
-    tenant, nomeEmpresa(c.env as Record<string, unknown>, settings), sol, settings.lembrete_janelas,
+    tenant, await nomeVisivel(tenant, c.env as Record<string, unknown>, settings), sol, settings.lembrete_janelas,
   );
   return c.json({ ok: true, total });
 });

@@ -20,21 +20,6 @@ export function PlanoView() {
   const [nome, setNome] = useState("");
   const e = load.data;
 
-  async function acao(acaoNome: string, ok: string) {
-    setErro("");
-    setMsg("");
-    setBusy(true);
-    try {
-      await api("POST", "/api/owner/plano", { acao: acaoNome });
-      setMsg(ok);
-      await load.reload();
-    } catch (err) {
-      setErro(mensagemErro(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function pessoa() {
     setErro("");
     setMsg("");
@@ -93,25 +78,8 @@ export function PlanoView() {
             </div>
 
             <p class="caption" style={{ margin: 0 }}>
-              Registro manual, para a empresa ou para o suporte. Não passa cartão e não gera Pix.
+              O plano pago é ativado pela assinatura no thelinkpays ou pelo suporte do facin. O painel não marca o plano sozinho.
             </p>
-            {e.plano === "gratis" ? (
-              <>
-                <button class="btn-primary" type="button" disabled={busy} onClick={() => acao("pago", "Plano pago registrado.")}>
-                  Registrar plano pago
-                </button>
-                <button class="btn-secondary" type="button" disabled={busy} onClick={() => acao("mes_avulso", "30 dias registrados.")}>
-                  Registrar 30 dias
-                </button>
-              </>
-            ) : (
-              <button class="btn-secondary" type="button" disabled={busy} onClick={() => acao("gratis", "Voltou ao grátis.")}>
-                Voltar ao grátis
-              </button>
-            )}
-            <button class="btn-secondary" type="button" disabled={busy} onClick={() => acao("usuario_extra", "Mais uma vaga no painel.")}>
-              Abrir vaga de pessoa extra
-            </button>
             </>)}
             <div class="card stack" style={{ gap: 10 }}>
               <strong>Quem entra no painel</strong>

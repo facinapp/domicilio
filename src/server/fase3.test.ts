@@ -12,22 +12,23 @@ async function cadastrar(req: Req, email: string, senha: string, nomeEmpresa: st
 
 const auth = (token: string) => ({ authorization: `Bearer ${token}` });
 
-test("PIN: cria uma vez, segunda tentativa 409 com a mensagem da empresa; login e token", async () => {
+test("PIN: o piloto cria uma vez, segunda tentativa 409; sem token é 401; login e token", async () => {
   const { req } = setup();
+  const semToken = { authorization: "" };
   const st = await req("/api/owner/status");
   assert.equal(st.body.hasPin, false);
-  const aberto = await req("/api/owner/resumo");
-  assert.equal(aberto.res.status, 200);
+  const fechadoSemPin = await req("/api/owner/resumo", undefined, semToken);
+  assert.equal(fechadoSemPin.res.status, 401);
   const curto = await req("/api/owner/setup", post({ pin: "12" }));
   assert.equal(curto.res.status, 400);
   const ok = await req("/api/owner/setup", post({ pin: "4321" }));
   assert.equal(ok.res.status, 200);
-  const dup = await req("/api/owner/setup", post({ pin: "9999" }));
+  const dup = await req("/api/owner/setup", post({ pin: "9999" }), semToken);
   assert.equal(dup.res.status, 409);
-  assert.equal(dup.body.error, "PIN já criado para esta empresa.");
-  const fechado = await req("/api/owner/resumo");
+  assert.equal(dup.body.error, "PIN já criado para esta empresa — entre com o PIN.");
+  const fechado = await req("/api/owner/resumo", undefined, semToken);
   assert.equal(fechado.res.status, 401);
-  const fechadoSettings = await req("/api/settings");
+  const fechadoSettings = await req("/api/settings", undefined, semToken);
   assert.equal(fechadoSettings.res.status, 401);
   const errado = await req("/api/owner/login", post({ pin: "0000" }));
   assert.equal(errado.res.status, 401);
@@ -50,22 +51,8 @@ test("PIN: login sem PIN criado avisa a empresa", async () => {
   assert.equal(r.body.error, "Nenhum PIN criado para esta empresa.");
 });
 
-test("Access: sem credencial, 401; placeholder de AUD segue o piloto", async () => {
-  const { req } = setup({ CF_ACCESS_TEAM_DOMAIN: "facin.cloudflareaccess.com", CF_ACCESS_AUD: "aud-real" });
-  const r = await req("/api/owner/resumo");
-  assert.equal(r.res.status, 401);
-  const st = await req("/api/owner/status");
-  assert.equal(st.body.accessConfigured, true);
-  const placeholder = setup({ CF_ACCESS_TEAM_DOMAIN: "facin.cloudflareaccess.com", CF_ACCESS_AUD: "PREENCHER_APOS_ACCESS" });
-  const aberto = await placeholder.req("/api/owner/resumo");
-  assert.equal(aberto.res.status, 200);
-});
-
-test("dono: com Access ligado, conta ou PIN entram sem o header do Access", async () => {
-  const { req } = setup({ CF_ACCESS_TEAM_DOMAIN: "facin.cloudflareaccess.com", CF_ACCESS_AUD: "aud-real" });
-  const sem = await req("/api/owner/resumo");
-  assert.equal(sem.res.status, 401);
-
+test("dono: conta entra só no próprio tenant; PIN da conta só com o token dela", async () => {
+  const { req } = setup();
   const casa = await cadastrar(req, "dona@casaemdia.com", "senha123", "Casa em Dia Reparos");
   const qs = `?tenant=${casa.tenant}`;
   const comConta = await req(`/api/owner/resumo${qs}`, undefined, auth(casa.token));
@@ -74,10 +61,17 @@ test("dono: com Access ligado, conta ou PIN entram sem o header do Access", asyn
 
   const outra = await cadastrar(req, "outra@larfeliz.com", "senha123", "Lar Feliz");
   const cruzado = await req(`/api/owner/resumo${qs}`, undefined, auth(outra.token));
-  assert.ok(cruzado.res.status === 401 || cruzado.res.status === 403, String(cruzado.res.status));
+  assert.equal(cruzado.res.status, 401);
 
-  const setupPin = await req(`/api/owner/setup${qs}`, post({ pin: "1357" }));
+  // Sem token, ninguém cria o PIN de uma empresa cadastrada.
+  const tomada = await req(`/api/owner/setup${qs}`, post({ pin: "1111" }), { authorization: "" });
+  assert.ok(tomada.res.status === 401 || tomada.res.status === 404, String(tomada.res.status));
+  const comOutraConta = await req(`/api/owner/setup${qs}`, post({ pin: "1111" }), auth(outra.token));
+  assert.ok(comOutraConta.res.status === 401 || comOutraConta.res.status === 404, String(comOutraConta.res.status));
+  const setupPin = await req(`/api/owner/setup${qs}`, post({ pin: "1357" }), auth(casa.token));
   assert.equal(setupPin.res.status, 200, JSON.stringify(setupPin.body));
+  const troca = await req(`/api/owner/setup${qs}`, post({ pin: "2222" }), auth(casa.token));
+  assert.equal(troca.res.status, 409);
   const pinLogin = await req(`/api/owner/login${qs}`, post({ pin: "1357" }));
   assert.equal(pinLogin.res.status, 200, JSON.stringify(pinLogin.body));
   const comPin = await req(`/api/owner/resumo${qs}`, undefined, auth(pinLogin.body.token));
@@ -160,7 +154,8 @@ test("slug: troca o endereço da empresa sem perder pedidos; token antigo e 'def
   const qs = `?tenant=${tenant}`;
   const servicoId = (await req(`/api/public/servicos${qs}`)).body.servicos[0].id;
   await criarPedido(req, { servico_id: servicoId }, qs);
-  await req(`/api/owner/setup${qs}`, post({ pin: "2468" }));
+  const pin = await req(`/api/owner/setup${qs}`, post({ pin: "2468" }), auth(token));
+  assert.equal(pin.res.status, 200, JSON.stringify(pin.body));
   const pinLogin = await req(`/api/owner/login${qs}`, post({ pin: "2468" }));
   const pinToken = pinLogin.body.token as string;
   const def = await req(`/api/auth/slug${qs}`, post({ slug: "default" }), auth(pinToken));
@@ -181,10 +176,13 @@ test("slug: troca o endereço da empresa sem perder pedidos; token antigo e 'def
   assert.equal(antigo.res.status, 401);
   const login = await req("/api/auth/login", post({ email: "dono@casaemdia.com", senha: "senha123" }));
   assert.equal(login.body.tenant, "casaemdia");
+  // Uma vez só.
+  const deNovo = await req("/api/auth/slug?tenant=casaemdia", post({ slug: "casaemdia2" }), auth(login.body.token));
+  assert.equal(deNovo.res.status, 403);
   assert.deepEqual([...TABELAS_TENANT], [
     "prestadores", "folgas_prestador", "servicos", "clientes", "solicitacoes",
     "lembretes_fila", "mensagens_agendadas", "mensagem_envios", "configuracoes",
-    "owner_auth", "tenants", "tenant_contas",
+    "owner_auth", "tenant_contas", "tenant_plano", "uso_mensal", "uso_registro",
   ]);
 });
 

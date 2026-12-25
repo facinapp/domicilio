@@ -3,25 +3,34 @@
  *
  * Tudo aqui é público por natureza: serviços, preços, prestadores,
  * horários livres e o pedido em si. O tenant vem de `?tenant=` (vitrine)
- * ou do host. O cliente só enxerga os próprios pedidos, pelo telefone.
+ * ou do host.
+ *
+ * O domicílio vai à casa do cliente: nenhuma rota daqui devolve endereço,
+ * observações, nome ou telefone de cliente. O cliente consulta, aprova ou
+ * cancela o próprio pedido com o código (SOL-N) E o telefone juntos; só o
+ * telefone não lista pedido nenhum.
  */
 import { Hono } from "hono";
 import { get, query } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
-import { getSettings, horarioDoDia, isFolga, nomeEmpresa, nomeVisivel, fichaEmpresa } from "../lib/settings.ts";
+import { getSettings, horarioDoDia, isFolga, nomeVisivel, fichaEmpresa, pixDaLoja } from "../lib/settings.ts";
 import { createSolicitacao, fimDaVisita, getServico } from "../lib/create-solicitacao.ts";
 import {
-  aprovarSolicitacao, cancelarSolicitacao, conflitoAgenda, getSolicitacaoByIdentifier, listSolicitacoesForCliente,
+  aprovarSolicitacao, cancelarSolicitacao, conflitoAgenda, getSolicitacaoByIdentifier,
 } from "../lib/bookings.ts";
 import { carregarSolicitacaoFila, gerarFilaParaSolicitacao, cancelarFilaPendente } from "../lib/lembretes.ts";
-import { pixConfig } from "../lib/settings.ts";
 import { digitsOnly, isValidPhoneBR, isValidDateBR, minutesToTime, timeToMinutes } from "../../shared/format.ts";
 import { estadoPlano } from "../lib/plg.ts";
 import { ensureSeeded } from "../seed.ts";
 
 export const publicRoutes = new Hono();
 
-/** Campos de um pedido que o próprio cliente pode ver. */
+/**
+ * Campos de um pedido que a rota pública devolve. Nunca o endereço da
+ * visita, as observações, o nome, o telefone ou o id do cliente: quem sabe
+ * o código e o telefone vê o serviço, o horário, o orçamento e o Pix do
+ * sinal, e mais nada.
+ */
 function pedidoPublico(s: Record<string, unknown> | null) {
   if (!s) return null;
   return {
@@ -29,21 +38,17 @@ function pedidoPublico(s: Record<string, unknown> | null) {
     identifier: s.identifier,
     status: s.status,
     servico_id: s.servico_id,
-    servico_name: s.servico_name,
+    servico_name: s.servico_name ?? "",
     prestador_id: s.prestador_id,
-    prestador_name: s.prestador_name,
+    prestador_name: s.prestador_name ?? "",
     scheduled_date: s.scheduled_date,
     start_time: s.start_time,
     end_time: s.end_time,
-    endereco_visita: s.endereco_visita,
-    observacoes: s.observacoes,
     total: s.total,
     orcamento_descricao: s.orcamento_descricao,
     sinal_valor: s.sinal_valor,
     sinal_status: s.sinal_status,
     sinal_pix: s.sinal_status === "pendente" ? s.sinal_pix : "",
-    cliente_id: s.cliente_id,
-    cliente_name: s.cliente_name,
   };
 }
 
@@ -53,9 +58,10 @@ publicRoutes.get("/api/public/loja", async (c) => {
   const settings = await getSettings(tenant);
   const ficha = await fichaEmpresa(tenant);
   const plano = await estadoPlano(tenant);
+  const nome = await nomeVisivel(tenant, c.env as Record<string, unknown>, settings);
   return c.json({
     tenant,
-    nome: await nomeVisivel(tenant, c.env as Record<string, unknown>, settings),
+    nome,
     whatsapp: settings.whatsapp.trim() || ficha.whatsapp,
     marca: plano.marca,
     marca_texto: plano.marca ? plano.marca_texto : "",
@@ -63,7 +69,7 @@ publicRoutes.get("/api/public/loja", async (c) => {
     area_atendimento: settings.area_atendimento,
     horarios: settings.horarios,
     sinal_tipo: settings.sinal_tipo,
-    pix: { configurado: pixConfig(c.env as Record<string, unknown>) !== null },
+    pix: { configurado: pixDaLoja(settings, tenant, c.env as Record<string, unknown>, nome) !== null },
   });
 });
 
@@ -175,24 +181,29 @@ publicRoutes.post("/api/public/solicitacoes", async (c) => {
   }, 201);
 });
 
+/**
+ * O cliente consulta o próprio pedido: código (SOL-N) E telefone. Antes
+ * bastava o telefone, e a resposta listava endereço, observações e nome de
+ * todos os pedidos daquele número — telefone se adivinha, código e
+ * telefone juntos, não.
+ */
 publicRoutes.get("/api/public/minhas-solicitacoes", async (c) => {
   await ensureSeeded();
   const tenant = tenantId(c);
-  const telefone = digitsOnly(c.req.query("telefone") ?? "");
-  if (!isValidPhoneBR(telefone)) return c.json({ error: "Informe o telefone com DDD." }, 400);
-  const cliente = await get<{ id: number }>(
-    "SELECT id FROM clientes WHERE tenant_id = ? AND phone = ?", [tenant, telefone],
-  );
-  if (!cliente) return c.json({ solicitacoes: [] });
-  const rows = await listSolicitacoesForCliente(tenant, cliente.id);
-  return c.json({ solicitacoes: rows.map((r) => pedidoPublico(r as never)) });
+  const codigo = String(c.req.query("codigo") ?? "").trim().toUpperCase();
+  if (!codigo) return c.json({ error: "Informe o código do pedido e o telefone." }, 400);
+  const found = await pedidoDoTelefone(tenant, codigo, c.req.query("telefone") ?? "");
+  if ("error" in found) return c.json({ error: found.error }, found.status);
+  return c.json({ solicitacoes: [pedidoPublico(found.sol as never)] });
 });
 
 async function pedidoDoTelefone(tenant: string, identifier: string, telefoneRaw: string) {
   const telefone = digitsOnly(telefoneRaw ?? "");
   if (!isValidPhoneBR(telefone)) return { error: "Informe o telefone com DDD.", status: 400 as const };
-  const sol = await getSolicitacaoByIdentifier(tenant, identifier);
-  if (!sol || sol.cliente_phone !== telefone) return { error: "Pedido não encontrado.", status: 404 as const };
+  const sol = await getSolicitacaoByIdentifier(tenant, identifier.trim().toUpperCase());
+  if (!sol || digitsOnly(String(sol.cliente_phone ?? "")) !== telefone) {
+    return { error: "Pedido não encontrado.", status: 404 as const };
+  }
   return { sol };
 }
 
@@ -207,7 +218,7 @@ publicRoutes.post("/api/public/solicitacoes/:id/aprovar", async (c) => {
   if (!result.ok) return c.json({ error: result.error }, (result.status ?? 400) as 400);
   const settings = await getSettings(tenant);
   const fila = await carregarSolicitacaoFila(tenant, found.sol.id);
-  if (fila) await gerarFilaParaSolicitacao(tenant, nomeEmpresa(c.env as Record<string, unknown>, settings), fila, settings.lembrete_janelas);
+  if (fila) await gerarFilaParaSolicitacao(tenant, await nomeVisivel(tenant, c.env as Record<string, unknown>, settings), fila, settings.lembrete_janelas);
   const s = result.solicitacao!;
   return c.json({
     ok: true,
@@ -242,7 +253,7 @@ publicRoutes.get("/api/public/auth-config", async (c) => {
     google: true,
     emailSenha: true,
     pin: true,
-    shopName: nomeEmpresa(c.env as Record<string, unknown>, settings),
+    shopName: await nomeVisivel(tenant, c.env as Record<string, unknown>, settings),
   });
 });
 

@@ -46,7 +46,8 @@ export function App() {
     ]);
     setHasPin(status.hasPin);
     setShopName(loja.nome || "Domicílio");
-    if (!getToken() && status.hasPin) {
+    // Sem token não há painel: não existe mais modo piloto aberto.
+    if (!getToken()) {
       setNeedsLogin(true);
       setReady(true);
       return;

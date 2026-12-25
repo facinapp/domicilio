@@ -1,6 +1,7 @@
 /**
  * Configurações da empresa — nome, WhatsApp, área de atendimento,
- * horários, antecedência, intervalo, lembretes, retorno e sinal. Também
+ * horários, antecedência, intervalo, lembretes, retorno, sinal e o Pix
+ * da própria empresa. Também
  * as folgas fixas dos prestadores. Só o dono (guarda do index.ts).
  */
 import { Hono } from "hono";
@@ -9,7 +10,7 @@ import { tenantId } from "../lib/tenancy.ts";
 import { requireOwner } from "../lib/auth.ts";
 import {
   getSettings, saveSettings, defaultSettings, parseHorarios,
-  parseLembreteJanelas, parseSinalTipo, DIAS_SEMANA, fichaEmpresa,
+  parseLembreteJanelas, parseSinalTipo, DIAS_SEMANA, fichaEmpresa, chavePixValida,
 } from "../lib/settings.ts";
 
 export const settingsRoutes = new Hono();
@@ -77,6 +78,16 @@ settingsRoutes.put("/api/settings", async (c) => {
     if (next.sinal_tipo === "percentual" && v > 100) return c.json({ error: "Percentual do sinal vai de 0 a 100." }, 400);
     next.sinal_valor = v;
   }
+  // Pix da própria empresa: CPF/CNPJ, celular +55, e-mail ou chave aleatória.
+  if (body.pix_chave !== undefined) {
+    const chave = String(body.pix_chave ?? "").trim();
+    if (!chavePixValida(chave)) {
+      return c.json({ error: "Chave Pix inválida. Use CPF ou CNPJ (só números), celular com +55, e-mail ou a chave aleatória." }, 400);
+    }
+    next.pix_chave = chave;
+  }
+  if (typeof body.pix_nome === "string") next.pix_nome = body.pix_nome.trim().slice(0, 25);
+  if (typeof body.pix_cidade === "string") next.pix_cidade = body.pix_cidade.trim().slice(0, 15);
   await saveSettings(tenant, next);
   return c.json({ ok: true, settings: next });
 });

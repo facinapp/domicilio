@@ -1,6 +1,7 @@
 /**
  * Plano da empresa, uso do mês, relatórios e fechamento.
- * Ativação é manual: ninguém cobra daqui.
+ * O plano pago vem do thelinkpays (routes/thelinkpays.ts bloqueia o POST
+ * do dono) ou do suporte do facin (/api/suporte/plano, com segredo).
  */
 import { Hono } from "hono";
 import { get, query, run } from "../db.ts";
@@ -20,13 +21,51 @@ planoRoutes.get("/api/owner/plano", async (c) => {
   return c.json(estado);
 });
 
-planoRoutes.post("/api/owner/plano", async (c) => {
+/** Comparação em tempo constante para o segredo do suporte. */
+function segredoConfere(esperado: string, recebido: string): boolean {
+  const a = new TextEncoder().encode(esperado);
+  const b = new TextEncoder().encode(recebido);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < Math.max(a.length, b.length); i++) diff |= (a[i] ?? 0) ^ (b[i] ?? 0);
+  return diff === 0;
+}
+
+/**
+ * Ativação manual do plano pelo suporte do facin (nunca pelo dono).
+ * Protegida pelo segredo FACIN_SUPORTE_TOKEN no header `x-facin-suporte`;
+ * sem o segredo configurado no Worker, a rota fica desligada (503).
+ * A empresa vem de `?tenant=` ou `x-facin-tenant` e tem de existir
+ * (o piloto `default` também vale).
+ */
+planoRoutes.post("/api/suporte/plano", async (c) => {
+  const segredo = (c.env as Record<string, unknown> | undefined)?.FACIN_SUPORTE_TOKEN;
+  const esperado = typeof segredo === "string" ? segredo : "";
+  if (!esperado) return c.json({ error: "A ativação manual do plano não está ligada neste ambiente." }, 503);
+  if (!segredoConfere(esperado, c.req.header("x-facin-suporte") ?? "")) {
+    return c.json({ error: "Acesso do suporte inválido." }, 401);
+  }
+  const tenant = tenantId(c as never);
+  if (tenant !== "default") {
+    const existe = await get<{ tenant_id: string }>("SELECT tenant_id FROM tenants WHERE tenant_id = ?", [tenant]).catch(() => null);
+    if (!existe) return c.json({ error: "Empresa não encontrada." }, 404);
+  }
   const body = await c.req.json().catch(() => null) as { acao?: string } | null;
   const acao = String(body?.acao ?? "") as AcaoPlano;
   if (!ACOES.has(acao)) return c.json({ error: "Ação do plano inválida." }, 400);
-  const estado = await aplicarAcaoPlano(tenantId(c), acao);
+  const estado = await aplicarAcaoPlano(tenant, acao);
   return c.json({ ok: true, ...estado });
 });
+
+/**
+ * Campo do CSV: nome de cliente e de serviço vêm do pedido público, então
+ * `=`, `+`, `-` e `@` no começo viram texto (senão o Excel executa como
+ * fórmula), e `;`, aspas e quebras de linha não quebram a coluna.
+ */
+function campoCsv(v: unknown): string {
+  let t = String(v ?? "").replace(/[\r\n]+/g, " ").replace(/;/g, ",");
+  if (/^[=+\-@\t]/.test(t) && !/^-?\d+([.,]\d+)?$/.test(t)) t = `'${t}`;
+  return /"/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+}
 
 planoRoutes.get("/api/owner/usuarios", async (c) => {
   const tenant = tenantId(c);
@@ -134,7 +173,7 @@ planoRoutes.get("/api/owner/caixa/exportar", async (c) => {
   const cabeca = "data;cliente;servico;prestador;valor;forma;comissao";
   const corpo = linhas.map((l) =>
     [l.scheduled_date, l.cliente, l.servico, l.prestador, l.total, l.forma_pagamento, l.comissao_valor]
-      .map((v) => String(v ?? "").replace(/;/g, ",")).join(";"),
+      .map(campoCsv).join(";"),
   );
   const csv = `\uFEFF${[cabeca, ...corpo].join("\n")}\n`;
   return new Response(csv, {
